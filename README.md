@@ -1,8 +1,8 @@
 # GlassBar
 
-[![GlassBar for Windows 10, illustrated with a clear taskbar over the ocean](https://jamadriani.github.io/glassbar/preview.png)](https://jamadriani.github.io/glassbar/)
+[![GlassBar for Windows 10, illustrated with a clear taskbar over the ocean](https://glassbar.jamadri.fyi/preview.png)](https://glassbar.jamadri.fyi/)
 
-[**Download GlassBar 1.0.0 for Windows 10 x64**](https://github.com/Jamadriani/glassbar/releases/download/v1.0.0/GlassBar-1.0.0-windows-x64.zip) · [Try the five styles](https://jamadriani.github.io/glassbar/) · [Verify your download](https://github.com/Jamadriani/glassbar/blob/main/SECURITY.md#verify-a-download)
+[**Download GlassBar 1.0.0 for Windows 10 x64**](https://github.com/Jamadriani/glassbar/releases/download/v1.0.0/GlassBar-1.0.0-windows-x64.zip) · [Try the five styles](https://glassbar.jamadri.fyi/) · [Verify your download](https://github.com/Jamadriani/glassbar/blob/main/SECURITY.md#verify-a-download)
 
 GlassBar lets your wallpaper show through the Windows 10 taskbar. Maximize a window and the bar switches to dark acrylic on that display. Restore the window and the wallpaper comes back. It runs in the notification area without an installer, admin access, an account or an internet connection.
 
