@@ -1,0 +1,856 @@
+use crate::accent::{discover_taskbars, monitor_device_info, TaskbarInfo};
+use crate::config::{CompiledRule, Config, ResolvedAppearance, RuleCondition, TaskbarMode};
+use std::collections::HashMap;
+use std::ffi::c_void;
+use std::mem::size_of;
+use std::ptr::null_mut;
+use windows_sys::Win32::Foundation::{CloseHandle, BOOL, HWND, LPARAM, RECT, TRUE};
+use windows_sys::Win32::Graphics::Dwm::{
+    DwmGetWindowAttribute, DWMWA_CLOAKED, DWMWA_EXTENDED_FRAME_BOUNDS,
+};
+use windows_sys::Win32::Graphics::Gdi::{
+    GetMonitorInfoW, MonitorFromWindow, HMONITOR, MONITORINFO, MONITOR_DEFAULTTONEAREST,
+};
+use windows_sys::Win32::System::Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS};
+use windows_sys::Win32::System::Threading::{
+    OpenProcess, QueryFullProcessImageNameW, PROCESS_QUERY_LIMITED_INFORMATION,
+};
+use windows_sys::Win32::UI::WindowsAndMessaging::{
+    EnumWindows, GetClassNameW, GetForegroundWindow, GetLayeredWindowAttributes, GetWindowLongW,
+    GetWindowRect, GetWindowThreadProcessId, IsIconic, IsWindowVisible, IsZoomed,
+    SendMessageTimeoutW, GWL_EXSTYLE, GWL_STYLE, LWA_ALPHA, SMTO_ABORTIFHUNG, WM_GETTEXT, WS_CHILD,
+    WS_EX_LAYERED, WS_EX_TOOLWINDOW,
+};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ShellOverlayState {
+    None,
+    StartOpened,
+    SearchOpened,
+    TaskViewOpened,
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct TopWindowInfo {
+    pub monitor: HMONITOR,
+    pub is_focused: bool,
+    pub is_maximized: bool,
+    pub is_fullscreen: bool,
+    pub process_lower: String,
+    pub class_lower: String,
+    pub title_lower: String,
+}
+
+/// Fast, cached Windows 10 desktop & window state detector.
+pub struct StateDetector {
+    /// Cached PID -> lowercase executable name (e.g., `"code.exe"`).
+    pid_cache: HashMap<u32, String>,
+}
+
+impl StateDetector {
+    pub fn new() -> Self {
+        Self {
+            pid_cache: HashMap::with_capacity(64),
+        }
+    }
+
+    pub fn invalidate_pid(&mut self, pid: u32) {
+        self.pid_cache.remove(&pid);
+    }
+
+    pub fn clear_cache(&mut self) {
+        self.pid_cache.clear();
+    }
+
+    fn process_name_lower(&mut self, pid: u32) -> String {
+        if pid == 0 {
+            return String::new();
+        }
+        if let Some(cached) = self.pid_cache.get(&pid) {
+            return cached.clone();
+        }
+        let name = query_process_exe_lower(pid);
+        if self.pid_cache.len() >= 256 {
+            self.pid_cache.clear();
+        }
+        self.pid_cache.insert(pid, name.clone());
+        name
+    }
+
+    /// Evaluate the desired appearance for every discovered taskbar.
+    pub fn evaluate_all(
+        &mut self,
+        cfg: &Config,
+        taskbars: &[TaskbarInfo],
+    ) -> Vec<(HWND, ResolvedAppearance)> {
+        let fg_hwnd = unsafe { GetForegroundWindow() };
+        let (shell_overlay, overlay_monitor) = self.detect_shell_overlay(fg_hwnd);
+        let battery_saver = cfg.battery_saver.enabled && is_battery_saver_active();
+
+        // Only scan windows if any state or rule actually depends on them.
+        let need_window_scan =
+            cfg.maximized.enabled || cfg.fullscreen.enabled || !cfg.rules.is_empty();
+
+        let windows = if need_window_scan {
+            self.collect_relevant_windows(cfg, fg_hwnd)
+        } else {
+            Vec::new()
+        };
+
+        let mut results = Vec::with_capacity(taskbars.len());
+        for tb in taskbars {
+            let app = resolve_for_taskbar(
+                cfg,
+                tb,
+                shell_overlay,
+                overlay_monitor,
+                battery_saver,
+                &windows,
+            );
+            results.push((tb.hwnd, app));
+        }
+        results
+    }
+
+    fn detect_shell_overlay(&mut self, fg_hwnd: HWND) -> (ShellOverlayState, HMONITOR) {
+        if fg_hwnd.is_null() {
+            return (ShellOverlayState::None, null_mut());
+        }
+        let cls = get_class_name_lower(fg_hwnd);
+        if cls == "multitaskingviewframe" || cls == "xamlexplorerhostislandwindow" {
+            // Task View covers all monitors.
+            return (ShellOverlayState::TaskViewOpened, null_mut());
+        }
+
+        let pid = get_window_pid(fg_hwnd);
+        let proc_name = self.process_name_lower(pid);
+        let mon = unsafe { MonitorFromWindow(fg_hwnd, MONITOR_DEFAULTTONEAREST) };
+
+        match proc_name.as_str() {
+            "startmenuexperiencehost.exe" => return (ShellOverlayState::StartOpened, mon),
+            "searchapp.exe" | "searchui.exe" | "searchhost.exe" => {
+                return (ShellOverlayState::SearchOpened, mon);
+            }
+            "shellexperiencehost.exe" => {
+                if cls == "windows.ui.core.corewindow" {
+                    let title = get_window_title_lower(fg_hwnd);
+                    if title.contains("start") {
+                        return (ShellOverlayState::StartOpened, mon);
+                    }
+                    if title.contains("search") || title.contains("cortana") {
+                        return (ShellOverlayState::SearchOpened, mon);
+                    }
+                }
+            }
+            "explorer.exe" if cls == "windows.ui.core.corewindow" => {
+                let title = get_window_title_lower(fg_hwnd);
+                if title.contains("task view") {
+                    return (ShellOverlayState::TaskViewOpened, null_mut());
+                }
+            }
+            _ => {}
+        }
+
+        (ShellOverlayState::None, null_mut())
+    }
+
+    fn collect_relevant_windows(&mut self, cfg: &Config, fg_hwnd: HWND) -> Vec<TopWindowInfo> {
+        struct EnumCtx<'a> {
+            detector: &'a mut StateDetector,
+            cfg: &'a Config,
+            fg_hwnd: HWND,
+            need_title: bool,
+            out: Vec<TopWindowInfo>,
+        }
+
+        unsafe extern "system" fn enum_cb(hwnd: HWND, lparam: LPARAM) -> BOOL {
+            let ctx = &mut *(lparam as *mut EnumCtx);
+            if IsWindowVisible(hwnd) == 0 || IsIconic(hwnd) != 0 {
+                return TRUE;
+            }
+            let style = GetWindowLongW(hwnd, GWL_STYLE) as u32;
+            if (style & WS_CHILD) != 0 {
+                return TRUE;
+            }
+            let ex_style = GetWindowLongW(hwnd, GWL_EXSTYLE) as u32;
+            if (ex_style & WS_EX_TOOLWINDOW) != 0 {
+                return TRUE;
+            }
+            if is_window_cloaked(hwnd) {
+                return TRUE;
+            }
+            // Skip completely invisible layered overlay windows (LWA_ALPHA == 0).
+            if (ex_style & WS_EX_LAYERED) != 0 {
+                let mut alpha: u8 = 255;
+                let mut flags: u32 = 0;
+                if GetLayeredWindowAttributes(hwnd, null_mut(), &mut alpha, &mut flags) != 0
+                    && (flags & LWA_ALPHA) != 0
+                    && alpha == 0
+                {
+                    return TRUE;
+                }
+            }
+
+            // Skip zero-area helper windows.
+            let mut wr: RECT = std::mem::zeroed();
+            if GetWindowRect(hwnd, &mut wr) == 0 || wr.right <= wr.left || wr.bottom <= wr.top {
+                return TRUE;
+            }
+
+            let is_focused = hwnd == ctx.fg_hwnd;
+            let is_maximized = IsZoomed(hwnd) != 0;
+
+            let monitor = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+            let is_fullscreen = if ctx.cfg.fullscreen.enabled {
+                is_window_fullscreen(hwnd, monitor, wr)
+            } else {
+                false
+            };
+
+            // Fast-path skip if we have no rules and this window isn't maximized/fullscreen.
+            if ctx.cfg.rules.is_empty() && !is_maximized && !is_fullscreen {
+                return TRUE;
+            }
+
+            let class_lower = get_class_name_lower(hwnd);
+            // Never let taskbar windows themselves trigger maximized/fullscreen/app states.
+            if class_lower == "shell_traywnd" || class_lower == "shell_secondarytraywnd" {
+                return TRUE;
+            }
+            if ctx
+                .cfg
+                .ignore_classes_lower
+                .iter()
+                .any(|c| c == &class_lower)
+            {
+                return TRUE;
+            }
+
+            let pid = get_window_pid(hwnd);
+            let process_lower = ctx.detector.process_name_lower(pid);
+            if ctx
+                .cfg
+                .ignore_processes_lower
+                .iter()
+                .any(|p| p == &process_lower)
+            {
+                return TRUE;
+            }
+
+            let title_lower = if ctx.need_title {
+                get_window_title_lower(hwnd)
+            } else {
+                String::new()
+            };
+
+            ctx.out.push(TopWindowInfo {
+                monitor,
+                is_focused,
+                is_maximized,
+                is_fullscreen,
+                process_lower,
+                class_lower,
+                title_lower,
+            });
+            TRUE
+        }
+
+        let need_title = cfg.rules.iter().any(|r| r.title_lower.is_some());
+        let mut ctx = EnumCtx {
+            detector: self,
+            cfg,
+            fg_hwnd,
+            need_title,
+            out: Vec::with_capacity(16),
+        };
+        unsafe {
+            EnumWindows(Some(enum_cb), &mut ctx as *mut EnumCtx as LPARAM);
+        }
+        ctx.out
+    }
+}
+
+pub(crate) fn resolve_for_taskbar(
+    cfg: &Config,
+    tb: &TaskbarInfo,
+    shell_overlay: ShellOverlayState,
+    overlay_monitor: HMONITOR,
+    battery_saver: bool,
+    windows: &[TopWindowInfo],
+) -> ResolvedAppearance {
+    // Check per-monitor override first (exact display name, then "primary"/"secondary").
+    let mon_override = cfg.monitors.get(&tb.monitor_name_lower).or_else(|| {
+        let role_key = if tb.is_primary {
+            "primary"
+        } else {
+            "secondary"
+        };
+        cfg.monitors.get(role_key)
+    });
+
+    if let Some(ov) = mon_override {
+        if !ov.enabled {
+            return ResolvedAppearance {
+                mode: TaskbarMode::Normal,
+                ..Default::default()
+            };
+        }
+    }
+
+    // 1. Shell overlays (Start Menu / Search / Task View) take highest priority.
+    let overlay_applies = !cfg.general.per_monitor_states
+        || overlay_monitor.is_null()
+        || overlay_monitor == tb.monitor;
+
+    if overlay_applies {
+        match shell_overlay {
+            ShellOverlayState::StartOpened if cfg.start_opened.enabled => {
+                return cfg.start_opened.appearance;
+            }
+            ShellOverlayState::SearchOpened if cfg.search_opened.enabled => {
+                return cfg.search_opened.appearance;
+            }
+            ShellOverlayState::TaskViewOpened if cfg.task_view_opened.enabled => {
+                return cfg.task_view_opened.appearance;
+            }
+            _ => {}
+        }
+    }
+
+    // 2. Per-app / per-window rules (first matching rule wins).
+    for rule in &cfg.rules {
+        if !rule_applies_to_monitor(rule, tb) {
+            continue;
+        }
+        if windows.iter().any(|w| {
+            (!cfg.general.per_monitor_states || w.monitor == tb.monitor)
+                && rule_matches_window(rule, w)
+        }) {
+            return rule.appearance;
+        }
+    }
+
+    // 3. Fullscreen window state.
+    if cfg.fullscreen.enabled {
+        let has_fs = windows.iter().any(|w| {
+            w.is_fullscreen && (!cfg.general.per_monitor_states || w.monitor == tb.monitor)
+        });
+        if has_fs {
+            return cfg.fullscreen.appearance;
+        }
+    }
+
+    // 4. Maximized window state.
+    if cfg.maximized.enabled {
+        let has_max = windows.iter().any(|w| {
+            w.is_maximized && (!cfg.general.per_monitor_states || w.monitor == tb.monitor)
+        });
+        if has_max {
+            if let Some(ov) = mon_override.and_then(|o| o.maximized) {
+                return ov;
+            }
+            return cfg.maximized.appearance;
+        }
+    }
+
+    // 5. Battery saver state.
+    if battery_saver && cfg.battery_saver.enabled {
+        return cfg.battery_saver.appearance;
+    }
+
+    // 6. Default state (with optional per-monitor default override).
+    if let Some(ov) = mon_override.and_then(|o| o.default) {
+        return ov;
+    }
+    cfg.default
+}
+
+fn rule_applies_to_monitor(rule: &CompiledRule, tb: &TaskbarInfo) -> bool {
+    if rule.monitors_lower.is_empty() {
+        return true;
+    }
+    let role = if tb.is_primary {
+        "primary"
+    } else {
+        "secondary"
+    };
+    rule.monitors_lower
+        .iter()
+        .any(|m| m == &tb.monitor_name_lower || m == role)
+}
+
+fn rule_matches_window(rule: &CompiledRule, w: &TopWindowInfo) -> bool {
+    let cond_ok = match rule.when {
+        RuleCondition::Focused => w.is_focused,
+        RuleCondition::Maximized => w.is_maximized,
+        RuleCondition::Visible => true,
+        RuleCondition::FocusedOrMaximized => w.is_focused || w.is_maximized,
+    };
+    if !cond_ok {
+        return false;
+    }
+    if let Some(ref p) = rule.process_lower {
+        if &w.process_lower != p {
+            return false;
+        }
+    }
+    if let Some(ref c) = rule.class_lower {
+        if &w.class_lower != c {
+            return false;
+        }
+    }
+    if let Some(ref t) = rule.title_lower {
+        if !w.title_lower.contains(t.as_str()) {
+            return false;
+        }
+    }
+    true
+}
+
+fn is_battery_saver_active() -> bool {
+    unsafe {
+        let mut status: SYSTEM_POWER_STATUS = std::mem::zeroed();
+        if GetSystemPowerStatus(&mut status) != 0 {
+            return status.SystemStatusFlag == 1;
+        }
+    }
+    false
+}
+
+fn is_window_cloaked(hwnd: HWND) -> bool {
+    unsafe {
+        let mut cloaked: u32 = 0;
+        let hr = DwmGetWindowAttribute(
+            hwnd,
+            DWMWA_CLOAKED as u32,
+            &mut cloaked as *mut u32 as *mut c_void,
+            size_of::<u32>() as u32,
+        );
+        hr == 0 && cloaked != 0
+    }
+}
+
+fn is_window_fullscreen(hwnd: HWND, monitor: HMONITOR, fallback_rect: RECT) -> bool {
+    if monitor.is_null() {
+        return false;
+    }
+    unsafe {
+        let mut wr: RECT = std::mem::zeroed();
+        let hr = DwmGetWindowAttribute(
+            hwnd,
+            DWMWA_EXTENDED_FRAME_BOUNDS as u32,
+            &mut wr as *mut RECT as *mut c_void,
+            size_of::<RECT>() as u32,
+        );
+        if hr != 0 {
+            wr = fallback_rect;
+        }
+        let mut mi: MONITORINFO = std::mem::zeroed();
+        mi.cbSize = size_of::<MONITORINFO>() as u32;
+        if GetMonitorInfoW(monitor, &mut mi) == 0 {
+            return false;
+        }
+        let mr = mi.rcMonitor;
+        wr.left <= mr.left && wr.top <= mr.top && wr.right >= mr.right && wr.bottom >= mr.bottom
+    }
+}
+
+pub fn get_window_pid(hwnd: HWND) -> u32 {
+    let mut pid: u32 = 0;
+    unsafe {
+        GetWindowThreadProcessId(hwnd, &mut pid);
+    }
+    pid
+}
+
+pub fn get_class_name_lower(hwnd: HWND) -> String {
+    let mut buf = [0u16; 128];
+    let len = unsafe { GetClassNameW(hwnd, buf.as_mut_ptr(), buf.len() as i32) };
+    if len <= 0 {
+        return String::new();
+    }
+    String::from_utf16_lossy(&buf[..len as usize]).to_ascii_lowercase()
+}
+
+/// Timeout-safe window title read (`SendMessageTimeoutW` with `SMTO_ABORTIFHUNG` and 25 ms cap)
+/// so a busy or hung external app window can never stall GlassBar.
+pub fn get_window_title_lower(hwnd: HWND) -> String {
+    let mut buf = [0u16; 256];
+    let mut chars_copied: usize = 0;
+    let ok = unsafe {
+        SendMessageTimeoutW(
+            hwnd,
+            WM_GETTEXT,
+            buf.len(),
+            buf.as_mut_ptr() as isize,
+            SMTO_ABORTIFHUNG,
+            25,
+            &mut chars_copied,
+        )
+    };
+    if ok == 0 || chars_copied == 0 {
+        return String::new();
+    }
+    let len = chars_copied.min(buf.len());
+    String::from_utf16_lossy(&buf[..len]).to_ascii_lowercase()
+}
+
+fn query_process_exe_lower(pid: u32) -> String {
+    unsafe {
+        let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+        if handle.is_null() {
+            return String::new();
+        }
+        let mut buf = [0u16; 512];
+        let mut size = buf.len() as u32;
+        let ok = QueryFullProcessImageNameW(handle, 0, buf.as_mut_ptr(), &mut size);
+        CloseHandle(handle);
+        if ok == 0 || size == 0 {
+            return String::new();
+        }
+        let full = String::from_utf16_lossy(&buf[..size as usize]);
+        full.rsplit(['\\', '/'])
+            .next()
+            .unwrap_or("")
+            .to_ascii_lowercase()
+    }
+}
+
+/// Diagnostic printout for `--print-windows`: helps users author `[[rules]]` and `[monitors]`.
+pub fn print_diagnostics() {
+    println!("=== GlassBar Diagnostics ===");
+    let taskbars = discover_taskbars();
+    println!("\nDetected Taskbars ({}):", taskbars.len());
+    for tb in &taskbars {
+        println!(
+            "  HWND=0x{:X} | primary={} | monitor={} (config key: \"{}\")",
+            tb.hwnd as usize, tb.is_primary, tb.raw_device_name, tb.monitor_name_lower
+        );
+    }
+
+    println!("\nVisible Top-Level Windows:");
+    unsafe extern "system" fn dump_cb(hwnd: HWND, _: LPARAM) -> BOOL {
+        if IsWindowVisible(hwnd) == 0 || is_window_cloaked(hwnd) {
+            return TRUE;
+        }
+        let style = GetWindowLongW(hwnd, GWL_STYLE) as u32;
+        if (style & WS_CHILD) != 0 {
+            return TRUE;
+        }
+        let ex_style = GetWindowLongW(hwnd, GWL_EXSTYLE) as u32;
+        if (ex_style & WS_EX_TOOLWINDOW) != 0 {
+            return TRUE;
+        }
+        let pid = get_window_pid(hwnd);
+        let proc_name = query_process_exe_lower(pid);
+        let cls = get_class_name_lower(hwnd);
+        let title = get_window_title_lower(hwnd);
+        let mon = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+        let (dev, _) = monitor_device_info(mon);
+        let max = IsZoomed(hwnd) != 0;
+        let min = IsIconic(hwnd) != 0;
+        println!(
+            "  process={:<24} | class={:<28} | max={:<5} | min={:<5} | mon={:<12} | title=\"{}\"",
+            proc_name, cls, max, min, dev, title
+        );
+        TRUE
+    }
+    unsafe {
+        EnumWindows(Some(dump_cb), 0);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::DEFAULT_CONFIG_TOML;
+
+    fn mon(id: usize) -> HMONITOR {
+        id as HMONITOR
+    }
+
+    fn taskbar(id: usize, primary: bool, name: &str) -> TaskbarInfo {
+        TaskbarInfo {
+            hwnd: (id + 100) as HWND,
+            monitor: mon(id),
+            is_primary: primary,
+            monitor_name_lower: name.to_string(),
+            raw_device_name: format!(r"\\.\{}", name.to_ascii_uppercase()),
+        }
+    }
+
+    fn win(
+        mon_id: usize,
+        proc_name: &str,
+        cls: &str,
+        title: &str,
+        focused: bool,
+        maximized: bool,
+        fullscreen: bool,
+    ) -> TopWindowInfo {
+        TopWindowInfo {
+            monitor: mon(mon_id),
+            is_focused: focused,
+            is_maximized: maximized,
+            is_fullscreen: fullscreen,
+            process_lower: proc_name.to_string(),
+            class_lower: cls.to_string(),
+            title_lower: title.to_string(),
+        }
+    }
+
+    #[test]
+    fn priority_order_overlays_rules_fullscreen_maximized_battery_default() {
+        let toml = r##"
+[states.default]
+mode = "clear"
+color = "#00000000"
+
+[states.battery_saver]
+enabled = true
+mode = "opaque"
+color = "#010101"
+
+[states.maximized]
+enabled = true
+mode = "acrylic"
+color = "#020202"
+opacity = 0.8
+
+[states.fullscreen]
+enabled = true
+mode = "normal"
+
+[states.start_opened]
+enabled = true
+mode = "blur"
+color = "#030303"
+opacity = 0.7
+
+[[rules]]
+process = "code.exe"
+when = "focused"
+mode = "opaque"
+color = "#1E1E1E"
+"##;
+        let cfg = Config::from_toml_str(toml).unwrap();
+        let tb1 = taskbar(1, true, "display1");
+
+        // Default
+        let app = resolve_for_taskbar(&cfg, &tb1, ShellOverlayState::None, null_mut(), false, &[]);
+        assert_eq!(app.mode, TaskbarMode::Clear);
+
+        // Battery saver beats default
+        let app = resolve_for_taskbar(&cfg, &tb1, ShellOverlayState::None, null_mut(), true, &[]);
+        assert_eq!(app.color.r, 0x01);
+
+        // Maximized beats battery saver
+        let max_w = [win(1, "notepad.exe", "notepad", "doc", false, true, false)];
+        let app = resolve_for_taskbar(
+            &cfg,
+            &tb1,
+            ShellOverlayState::None,
+            null_mut(),
+            true,
+            &max_w,
+        );
+        assert_eq!(app.mode, TaskbarMode::Acrylic);
+        assert_eq!(app.color.r, 0x02);
+
+        // Fullscreen beats maximized
+        let fs_w = [win(1, "game.exe", "game", "game", true, true, true)];
+        let app = resolve_for_taskbar(&cfg, &tb1, ShellOverlayState::None, null_mut(), true, &fs_w);
+        assert_eq!(app.mode, TaskbarMode::Normal);
+
+        // Per-app rule beats fullscreen & maximized
+        let rule_w = [win(
+            1,
+            "code.exe",
+            "chrome_widgetwin_1",
+            "main.rs",
+            true,
+            true,
+            true,
+        )];
+        let app = resolve_for_taskbar(
+            &cfg,
+            &tb1,
+            ShellOverlayState::None,
+            null_mut(),
+            true,
+            &rule_w,
+        );
+        assert_eq!(app.mode, TaskbarMode::Opaque);
+        assert_eq!(app.color.r, 0x1E);
+
+        // Start overlay beats everything
+        let app = resolve_for_taskbar(
+            &cfg,
+            &tb1,
+            ShellOverlayState::StartOpened,
+            mon(1),
+            true,
+            &rule_w,
+        );
+        assert_eq!(app.mode, TaskbarMode::Blur);
+        assert_eq!(app.color.r, 0x03);
+    }
+
+    #[test]
+    fn per_monitor_isolation_and_overrides() {
+        let toml = r##"
+[general]
+per_monitor_states = true
+
+[states.default]
+mode = "clear"
+
+[states.maximized]
+enabled = true
+mode = "acrylic"
+color = "#121218"
+opacity = 0.8
+
+[monitors.secondary]
+enabled = true
+default = { mode = "blur", color = "#202020", opacity = 0.5 }
+maximized = { mode = "opaque", color = "#303030" }
+
+[monitors.display3]
+enabled = false
+"##;
+        let cfg = Config::from_toml_str(toml).unwrap();
+        let tb1 = taskbar(1, true, "display1");
+        let tb2 = taskbar(2, false, "display2");
+        let tb3 = taskbar(3, false, "display3");
+
+        // Maximized window only on monitor 2
+        let wins = [win(2, "chrome.exe", "chrome", "tab", true, true, false)];
+
+        // Primary stays clear (no maximized window on mon 1)
+        let a1 = resolve_for_taskbar(
+            &cfg,
+            &tb1,
+            ShellOverlayState::None,
+            null_mut(),
+            false,
+            &wins,
+        );
+        assert_eq!(a1.mode, TaskbarMode::Clear);
+
+        // Secondary gets secondary maximized override
+        let a2 = resolve_for_taskbar(
+            &cfg,
+            &tb2,
+            ShellOverlayState::None,
+            null_mut(),
+            false,
+            &wins,
+        );
+        assert_eq!(a2.mode, TaskbarMode::Opaque);
+        assert_eq!(a2.color.r, 0x30);
+
+        // Secondary with no maximized windows gets secondary default override
+        let a2_def =
+            resolve_for_taskbar(&cfg, &tb2, ShellOverlayState::None, null_mut(), false, &[]);
+        assert_eq!(a2_def.mode, TaskbarMode::Blur);
+
+        // Disabled monitor always stays Normal even if Start opens
+        let a3 = resolve_for_taskbar(
+            &cfg,
+            &tb3,
+            ShellOverlayState::StartOpened,
+            mon(3),
+            false,
+            &wins,
+        );
+        assert_eq!(a3.mode, TaskbarMode::Normal);
+
+        // Start opened on mon 1 does NOT affect mon 2 when per_monitor_states = true
+        let a2_start = resolve_for_taskbar(
+            &cfg,
+            &tb2,
+            ShellOverlayState::StartOpened,
+            mon(1),
+            false,
+            &[],
+        );
+        assert_eq!(a2_start.mode, TaskbarMode::Blur);
+    }
+
+    #[test]
+    fn rule_conditions_and_monitor_filters() {
+        let toml = r##"
+[[rules]]
+process = "chrome.exe"
+title_contains = "youtube"
+when = "visible"
+monitors = ["secondary"]
+mode = "opaque"
+color = "#AA0000"
+
+[[rules]]
+process = "chrome.exe"
+when = "focused_or_maximized"
+mode = "blur"
+color = "#00BB00"
+"##;
+        let cfg = Config::from_toml_str(toml).unwrap();
+        let tb1 = taskbar(1, true, "display1");
+        let tb2 = taskbar(2, false, "display2");
+
+        let yt_on_1 = [win(
+            1,
+            "chrome.exe",
+            "chrome",
+            "youtube - music",
+            false,
+            false,
+            false,
+        )];
+        let yt_on_2 = [win(
+            2,
+            "chrome.exe",
+            "chrome",
+            "youtube - music",
+            false,
+            false,
+            false,
+        )];
+
+        // Rule 1 restricted to secondary, rule 2 requires focused/maximized -> falls back to default
+        let a1 = resolve_for_taskbar(
+            &cfg,
+            &tb1,
+            ShellOverlayState::None,
+            null_mut(),
+            false,
+            &yt_on_1,
+        );
+        assert_eq!(a1.mode, TaskbarMode::Clear);
+
+        // On secondary, rule 1 matches visible youtube tab
+        let a2 = resolve_for_taskbar(
+            &cfg,
+            &tb2,
+            ShellOverlayState::None,
+            null_mut(),
+            false,
+            &yt_on_2,
+        );
+        assert_eq!(a2.mode, TaskbarMode::Opaque);
+        assert_eq!(a2.color.r, 0xAA);
+
+        // Default config sanity
+        let def_cfg = Config::from_toml_str(DEFAULT_CONFIG_TOML).unwrap();
+        let a_def = resolve_for_taskbar(
+            &def_cfg,
+            &tb1,
+            ShellOverlayState::None,
+            null_mut(),
+            false,
+            &[],
+        );
+        assert_eq!(a_def.mode, TaskbarMode::Clear);
+    }
+}

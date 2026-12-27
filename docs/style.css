@@ -1,0 +1,111 @@
+@font-face{font-family:Bricolage;src:url(bricolage.woff2) format("woff2");font-weight:200 800;font-display:swap}
+@font-face{font-family:Pixel;src:url(pixelify.woff2) format("woff2");font-weight:400 700;font-display:swap}
+*{box-sizing:border-box}
+:root{--ink:#141518;--blue:#116ae3;--muted:#50545c;--line:#e4e6ea;scroll-padding:32px;scrollbar-color:#a0acbf #fff}
+body{margin:0 auto;padding:0 4%;max-width:1440px;color:var(--ink);background:#fff;font:500 17px/1.5 Bricolage,"Segoe UI",sans-serif}
+::selection{background:#bddeff;color:#101c36}
+a{color:inherit;text-underline-offset:3px;text-decoration-color:#9aa5b5}
+a:hover{color:#095fcc;text-decoration-color:currentColor}
+:focus-visible{outline:3px solid var(--blue);outline-offset:5px}
+.sr,.skip:not(:focus){position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
+header,footer,nav,.brand,.download,.choose,.options,.taskbar,.choose span{display:flex;align-items:center}
+header,footer{justify-content:space-between;padding:23px 0}
+header a,footer a,.download{text-decoration:none}
+.brand{gap:9px;font-size:27px;letter-spacing:-.04em;font-weight:750;line-height:1}
+nav{gap:32px;font-weight:600;font-size:16px}
+.github{padding:8px 17px;border-radius:28px;background:#f2f3f5}
+.github span{display:inline-block;margin-left:3px}
+.hero{text-align:center;padding:clamp(24px,4vh,58px) 0 32px}
+h1,h2,h3,p,ol,fieldset{margin:0;padding:0}
+h1,h2{font-weight:670;font-size:clamp(54px,7.4vw,96px);letter-spacing:-.04em;line-height:1.04;text-wrap:balance}
+em{font:600 1.06em/.9 Pixel,monospace;letter-spacing:-.04em;color:var(--blue)}
+.hero p{margin:20px auto 25px;max-width:600px;font-size:clamp(18px,1.65vw,23px);letter-spacing:-.018em;line-height:1.36;color:var(--muted);text-wrap:balance}
+.download{margin:auto;justify-content:center;width:fit-content;min-height:56px;gap:12px;padding:13px 26px;border-radius:100px;background:var(--ink);color:white;font-weight:620;font-size:18px}
+.download:hover{background:#33363c;color:white}
+.download svg{width:20px;height:20px}
+small{display:block;margin-top:13px;color:#5d616b;font-size:14px}
+small b{padding:0 5px}
+.demo{position:relative;min-width:0;border:0}
+.screen{position:relative;border-radius:22px;overflow:hidden;background:#0871d1;isolation:isolate}
+.sea{display:block;width:100%;height:clamp(266px,min(28vw,40vh),390px);object-fit:cover;object-position:50% 81%}
+.taskbar{position:absolute;bottom:0;left:0;right:0;height:52px;padding:0 20px;gap:23px;color:white;transition:background-color .24s ease-out,backdrop-filter .24s ease-out}
+.taskbar svg,.taskbar img{width:23px;height:23px;filter:drop-shadow(0 1px 2px #041333)}
+.taskbar svg:not(:first-child,.folder,.picture,.terminal){stroke:currentColor;stroke-width:1.65;fill:none}
+.taskbar span{flex:1}
+.taskbar span~*{margin-left:-10px}
+.taskbar span~svg,.taskbar img{width:17px;height:18px}
+time{font:12px/1.35 "Segoe UI",sans-serif;text-align:center;font-variant-numeric:tabular-nums;text-shadow:0 1px 3px #061842}
+#blur:checked~.screen .taskbar{background:#04245030;backdrop-filter:blur(10px)}
+#acrylic:checked~.screen .taskbar{background:#10254ab8;backdrop-filter:blur(22px) saturate(180%);box-shadow:inset 0 1px #ffffff45}
+#opaque:checked~.screen .taskbar{background:#102450}
+#normal:checked~.screen .taskbar{background:#242424ed;backdrop-filter:blur(6px)}
+.choose{justify-content:center;margin:24px 0 0;position:relative}
+.choose span{position:absolute;right:calc(50% + 256px);gap:8px;font:500 18px Pixel,monospace;color:#185fc5}
+.choose svg{width:40px;height:22px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
+.options{padding:5px;border-radius:36px;background:#f1f3f6;gap:3px}
+label{cursor:pointer;text-align:center;min-width:89px;padding:9px 13px;line-height:1.3;border-radius:30px;font-weight:600;color:#444750}
+label:hover{background:#e2e8ef}
+#clear:checked~.choose [for="clear"],
+#blur:checked~.choose [for="blur"],
+#acrylic:checked~.choose [for="acrylic"],
+#opaque:checked~.choose [for="opaque"],
+#normal:checked~.choose [for="normal"]{background:#fff;color:#075cca;box-shadow:0 1px 5px #10234226}
+#clear:focus-visible~.choose [for="clear"],
+#blur:focus-visible~.choose [for="blur"],
+#acrylic:focus-visible~.choose [for="acrylic"],
+#opaque:focus-visible~.choose [for="opaque"],
+#normal:focus-visible~.choose [for="normal"]{outline:3px solid var(--blue);outline-offset:2px}
+.info{display:grid;grid-template-columns:42% 1fr;gap:5%;max-width:1080px;margin:125px auto 0;padding-top:48px;border-top:1px solid var(--line)}
+h2{font-size:clamp(43px,5vw,68px);max-width:11ch}
+h3,summary{font-size:23px;font-weight:650;letter-spacing:-.025em}
+ol{padding-left:32px}
+li{padding-left:8px}
+li+li{margin-top:28px}
+li::marker{color:var(--blue);font:600 24px Pixel,monospace}
+.info p{margin-top:7px;color:var(--muted);line-height:1.58}
+.info img{vertical-align:middle}
+.info a{color:#075cca}
+summary{cursor:pointer;display:flex;align-items:center;justify-content:space-between;gap:20px;list-style:none;line-height:1.28}
+summary::-webkit-details-marker{display:none}
+summary::after{content:"+";color:var(--blue);font:500 30px Pixel,monospace}
+details[open] summary::after{content:"−"}
+details{padding:20px 0;border-bottom:1px solid var(--line)}
+details:first-child{padding-top:0}
+footer{margin-top:106px;padding:24px 0 36px;border-top:1px solid var(--line)}
+@media(min-width:901px) and (max-height:820px){header{padding:16px 0}.hero{padding:19px 0 24px}.hero p{margin:14px auto 20px;font-size:20px}h1{font-size:80px}.choose{margin-top:16px}}
+@media(max-width:900px){
+  .choose span{position:static}
+  .choose{flex-direction:column;gap:8px}
+  .choose svg{display:none}
+  .info{grid-template-columns:1fr;gap:28px;margin-top:76px;padding-top:36px}
+  h2{max-width:none}
+  .taskbar{gap:17px}
+}
+@media(max-width:660px){
+  body{padding:0 5%}
+  header{padding:19px 0}
+  .brand{font-size:22px;gap:6px}
+  .brand img{width:28px;height:auto}
+  nav{gap:15px;font-size:14px}
+  .github{padding:7px 11px}
+  header nav a:nth-child(2){display:none}
+  .hero{padding:42px 0 31px}
+  h1{font-size:clamp(48px,13.9vw,74px);max-width:10ch;margin:auto}
+  .hero p{font-size:18px;margin:17px auto 23px;max-width:390px}
+  .download{min-height:51px;padding:12px 21px;font-size:16px;gap:9px}
+  .sea{height:clamp(214px,60vw,295px);object-position:14% 90%}
+  .screen{border-radius:14px}
+  .taskbar{height:41px;gap:14px;padding:0 12px}
+  .taskbar svg{width:18px;height:18px}
+  .taskbar .terminal,.taskbar svg:nth-child(3),.taskbar svg:last-child,.taskbar img{display:none}
+  .taskbar span~*{margin-left:-5px}
+  time{font-size:10px}
+  .choose{margin-top:16px;gap:9px}
+  .options{width:100%;gap:0;padding:4px}
+  label{min-width:0;flex:1 0 auto;padding:12px 3px;font-size:clamp(13px,3.65vw,16px)}
+  h3,summary{font-size:21px}
+  footer{flex-direction:column;gap:22px;margin-top:66px}
+  footer nav{gap:24px}
+}
+@media(max-width:355px){header nav{gap:9px;font-size:13px}.brand{font-size:20px}.github{padding:6px 9px}}
+@media(prefers-reduced-motion:reduce){.taskbar{transition:none}}

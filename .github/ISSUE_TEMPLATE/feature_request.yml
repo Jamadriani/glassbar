@@ -1,0 +1,16 @@
+name: Feature Request
+description: Suggest an improvement or new customization option for GlassBar
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: What would you like GlassBar to do?
+      description: Describe the workflow or taskbar look you want to achieve.
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed behavior or config syntax (optional)
+      placeholder: e.g. A new state or rule option in glassbar.toml

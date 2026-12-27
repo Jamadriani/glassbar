@@ -1,0 +1,71 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src 'self'; style-src 'self'; font-src 'self'; base-uri 'none'; form-action 'none'; object-src 'none'">
+  <meta name="referrer" content="no-referrer">
+  <title>GlassBar • A transparent taskbar for Windows 10</title>
+  <meta name="description" content="Make your Windows 10 taskbar transparent, blurred or solid. Try the five looks and download GlassBar, a free, open-source tray app.">
+  <link rel="canonical" href="https://jamadriani.github.io/glassbar/">
+  <meta property="og:title" content="GlassBar for Windows 10">
+  <meta property="og:description" content="A clear taskbar when you're on the desktop. Frosted glass when you maximize a window.">
+  <meta property="og:image" content="https://jamadriani.github.io/glassbar/preview.png">
+  <meta property="og:url" content="https://jamadriani.github.io/glassbar/">
+  <meta name="twitter:card" content="summary_large_image">
+  <link rel="icon" href="mark.svg">
+  <link rel="preload" as="font" href="bricolage.woff2" type="font/woff2" crossorigin>
+  <link rel="preload" as="font" href="pixelify.woff2" type="font/woff2" crossorigin>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body id="top">
+<a class="skip" href="#main">skip to content</a>
+<header><a class="brand" href="#top"><img src="mark.svg" alt="" width="36" height="32">glassbar</a>
+<nav aria-label="Main"><a href="#setup">how to install</a><a href="#faq">faq</a><a class="github" href="https://github.com/Jamadriani/glassbar">GitHub <span aria-hidden="true">↗</span></a></nav></header>
+<main id="main">
+  <section class="hero">
+    <h1>a <em>clearer</em> taskbar.</h1>
+    <p>GlassBar keeps your desktop taskbar transparent and frosts it when you maximize a window.</p>
+    <a class="download" href="https://github.com/Jamadriani/glassbar/releases/download/v1.0.0/GlassBar-1.0.0-windows-x64.zip"><svg viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M1 4l9-1.3v8.4H1zm10.5-1.5L23 1v10.1H11.5zM1 12.6h9V21l-9-1.3zm10.5 0H23V23l-11.5-1.7z"/></svg>download for Windows 10</a>
+    <small>free &amp; open source <b>·</b> x64 <b>·</b> <a href="https://github.com/Jamadriani/glassbar/releases/tag/v1.0.0">v1.0.0</a></small>
+  </section>
+  <fieldset class="demo">
+    <legend class="sr">Choose a taskbar finish to preview</legend>
+    <input class="sr" type="radio" name="mode" id="clear" checked>
+    <input class="sr" type="radio" name="mode" id="blur">
+    <input class="sr" type="radio" name="mode" id="acrylic">
+    <input class="sr" type="radio" name="mode" id="opaque">
+    <input class="sr" type="radio" name="mode" id="normal">
+    <div class="screen" role="img" aria-label="Illustrated preview of a Windows taskbar over a sunny lighthouse and blue waves">
+      <img alt="" class="sea" src="coast.webp" width="2172" height="724" fetchpriority="high">
+      <div class="taskbar" aria-hidden="true"><svg viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M1 4l9-1.3v8.4H1zm10.5-1.5L23 1v10.1H11.5zM1 12.6h9V21l-9-1.3zm10.5 0H23V23l-11.5-1.7z"/></svg><svg viewBox="0 0 24 24"><circle cx="14" cy="10" r="7.5"/><path d="M8.5 15.5 2 22"/></svg>
+<svg viewBox="0 0 24 24"><path d="M2 3v18M22 3v18M6 6h12v12H6z"/></svg>
+<svg viewBox="0 0 24 24" class="folder"><path fill="#f6a624" d="M1 3h9l2 2h11v16H1z"/><path fill="#fcf7e4" d="M2 7h19v11H2z"/><path fill="#ffdb70" d="M1 9h22v12H1z"/><path fill="#3798d5" d="M9 16h6v2H9z"/></svg>
+<svg viewBox="0 0 24 24" class="picture"><path fill="#85d9ff" d="M1 2h22v20H1z"/><circle cx="16" cy="8" r="3" fill="#fff7ae"/><path fill="#1474c8" d="M1 17l7-8 8 9 4-5 3 4v5H1z"/></svg>
+<svg viewBox="0 0 24 24" class="terminal"><path fill="#222838" stroke="#a3b1bc" d="M1 3h22v18H1z"/><path stroke="white" d="m5 8 4 4-4 4m6 0h6" fill="none"/></svg>
+<span></span><svg viewBox="0 0 24 24"><path d="m4 15 8-8 8 8"/></svg><img src="mark.svg" alt=""><svg viewBox="0 0 24 24"><path d="M1 8q11-9 22 0M5 12q7-6 14 0M8 16q4-4 8 0M11 20h2"/></svg><svg viewBox="0 0 24 24"><path d="M2 9h4l5-5v16l-5-5H2zM15 8q4 4 0 8m3-11q7 7 0 14"/></svg><time>10:24 AM<br>12/27/2026</time><svg viewBox="0 0 24 24"><path d="M3 3h18v14h-5l-4 4v-4H3z"/></svg></div>
+    </div>
+    <div class="choose"><span>try a style <svg viewBox="0 0 45 22" aria-hidden="true"><path d="M2 5Q13 20 39 10m-10-6 11 6-7 10"/></svg></span><div class="options"><label for="clear">clear</label><label for="blur">blur</label><label for="acrylic">acrylic</label><label for="opaque">opaque</label><label for="normal">normal</label></div></div>
+  </fieldset>
+  <section class="info" id="setup">
+    <h2>up and <em>running.</em></h2>
+    <div><ol>
+      <li><h3>download the zip</h3><p>get <a href="https://github.com/Jamadriani/glassbar/releases/download/v1.0.0/GlassBar-1.0.0-windows-x64.zip">GlassBar for Windows 10 x64</a>. the app is unsigned, so Windows may show an unknown publisher warning. <a href="https://github.com/Jamadriani/glassbar/blob/main/SECURITY.md#verify-a-download">check your download</a> before opening it.</p></li>
+      <li><h3>extract and open</h3><p>right-click the zip, choose <strong>Extract All</strong> and pick a folder you control. open <strong>glassbar.exe</strong> from that folder. your taskbar should turn clear.</p></li>
+      <li><h3>pick your style</h3><p>right-click <img src="mark.svg" alt="GlassBar" width="20" height="18"> in the system tray near the clock. check the hidden icons arrow if you don’t see it. choose <strong>Dynamic</strong> to switch automatically.</p></li>
+    </ol></div>
+  </section>
+  <section class="info" id="faq">
+    <h2>questions<em>?</em></h2>
+    <div>
+      <details><summary>what changes on my PC?</summary><p>GlassBar runs in your tray and changes how Windows draws the taskbar. it works offline without an account or administrator access. GlassBar does not send your window titles or other data anywhere. only turning on <strong>Start with Windows</strong> adds a startup entry for your account.</p></details>
+      <details><summary>can I use different styles on two monitors?</summary><p>yes. by default, maximizing a window changes the taskbar on that display. open <strong>Edit Config</strong> from the tray to set <a href="https://github.com/Jamadriani/glassbar#customize">per-monitor styles</a>, app rules and colors.</p></details>
+      <details><summary>will it work on Windows 11?</summary><p>this release targets the classic Windows 10 taskbar on 64-bit Intel and AMD PCs. Windows 11 uses a different taskbar and isn’t supported.</p></details>
+      <details><summary>how do I get my old taskbar back?</summary><p>choose <strong>Pause (Native Windows)</strong> for a break. to remove GlassBar, turn off <strong>Start with Windows</strong>, choose <strong>Restore Taskbar &amp; Exit</strong> and delete the extracted folder.</p></details>
+      <details><summary>is the preview exact?</summary><p>it’s a simulation. your wallpaper, Windows theme and transparency settings affect the result. the <a href="coast.webp" download="glassbar-coast.webp">lighthouse wallpaper</a> is yours to keep.</p></details>
+    </div>
+  </section>
+</main>
+<footer><a class="brand" href="#top"><img src="mark.svg" alt="" width="36" height="32">glassbar</a><nav aria-label="Resources"><a href="https://github.com/Jamadriani/glassbar#readme">guide</a><a href="https://github.com/Jamadriani/glassbar/blob/main/SECURITY.md">security</a><a href="https://github.com/Jamadriani/glassbar/blob/main/LICENSE">MIT license</a></nav></footer>
+</body>
+</html>

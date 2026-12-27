@@ -1,0 +1,45 @@
+name: Bug Report
+description: Report a bug or unexpected taskbar behavior in GlassBar
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting an issue! For security vulnerabilities, please use [Private Vulnerability Reporting](https://github.com/Jamadriani/glassbar/security/advisories/new) instead of a public issue.
+  - type: input
+    id: version
+    attributes:
+      label: GlassBar Version
+      placeholder: e.g. 1.0.0
+    validations:
+      required: true
+  - type: input
+    id: windows
+    attributes:
+      label: Windows 10 Build
+      description: Run `winver` to find your build number.
+      placeholder: e.g. Windows 10 22H2 (Build 19045.xxxx)
+    validations:
+      required: true
+  - type: textarea
+    id: description
+    attributes:
+      label: What happened?
+      description: Describe the expected behavior and what happened instead.
+    validations:
+      required: true
+  - type: textarea
+    id: repro
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. Launch glassbar.exe with ...
+        2. Maximize ...
+    validations:
+      required: true
+  - type: textarea
+    id: config
+    attributes:
+      label: Relevant `glassbar.toml` (optional)
+      description: Paste any custom states, monitors, or rules (remove any private window titles).
+      render: toml

@@ -1,0 +1,145 @@
+# =============================================================================
+# GlassBar — Ultra-lightweight Transparent Taskbar for Windows 10
+# =============================================================================
+# Changes are hot-reloaded automatically as soon as you save this file!
+#
+# Modes available for any state / monitor / rule:
+#   "clear"   -> Fully transparent (or tinted transparent glass if alpha > 0)
+#   "blur"    -> Classic Windows 10 blur behind
+#   "acrylic" -> Windows 10 Fluent Acrylic blur with customizable tint
+#   "opaque"  -> Solid color
+#   "normal"  -> Native Windows 10 taskbar appearance (no override)
+#
+# Colors:
+#   #RRGGBB or #RRGGBBAA (e.g. "#00000000" for 100% clear, "#1E1E2E" with opacity = 0.75)
+#   Optional `opacity`: 0.0..=1.0 (float, e.g. 0.78 or 1.0) OR 0..=255 (integer, e.g. 200).
+#   Optional `use_system_accent = true`: sync RGB color with your Windows accent color!
+#   Optional `borders`: "none" | "top" | "bottom" | "left" | "right" | "all" | ["top"]
+# =============================================================================
+
+[general]
+# Fallback guard (in ms) against Windows Explorer silently resetting the taskbar.
+# Reapply the cached appearance without scanning windows.
+# Set to 0 to disable the periodic guard.
+keepalive_ms = 250
+
+# Coalesce rapid window events into one evaluation (ms). First event applies immediately!
+debounce_ms = 8
+
+# Automatically reload when this file is saved.
+hot_reload = true
+
+# Show the GlassBar icon in the notification tray.
+show_tray_icon = true
+
+# Cleanly restore the native Windows 10 taskbar when GlassBar exits.
+restore_on_exit = true
+
+# Track maximized windows independently on each monitor.
+per_monitor_states = true
+
+# OS process priority: "below_normal" | "normal" | "idle"
+priority = "below_normal"
+
+[transitions]
+# Smoothly animate color/opacity changes between states.
+# The animation timer stops after the transition.
+enabled = true
+duration_ms = 75
+fps = 60
+
+# -----------------------------------------------------------------------------
+# Dynamic States (evaluated in priority order: Start/Search/TaskView -> Rules ->
+# Fullscreen -> Maximized -> Battery Saver -> Default)
+# -----------------------------------------------------------------------------
+
+[states.default]
+mode = "clear"
+color = "#00000000"
+borders = "none"
+
+[states.maximized]
+enabled = true
+mode = "acrylic"
+color = "#121218"
+opacity = 0.78
+borders = "none"
+
+[states.fullscreen]
+enabled = false
+mode = "normal"
+color = "#00000000"
+
+[states.start_opened]
+enabled = true
+mode = "acrylic"
+color = "#16161E"
+opacity = 0.84
+borders = "none"
+
+[states.search_opened]
+enabled = true
+mode = "acrylic"
+color = "#16161E"
+opacity = 0.84
+borders = "none"
+
+[states.task_view_opened]
+enabled = true
+mode = "blur"
+color = "#101016"
+opacity = 0.65
+borders = "none"
+
+[states.battery_saver]
+# Switch to zero-blur clear mode when Windows Battery Saver is on.
+enabled = false
+mode = "clear"
+color = "#00000000"
+
+# -----------------------------------------------------------------------------
+# Window Filters (ignored when checking maximized/fullscreen state)
+# -----------------------------------------------------------------------------
+[filters]
+ignore_processes = [
+    "wallpaper32.exe",
+    "wallpaper64.exe",
+    "rainmeter.exe",
+]
+ignore_classes = [
+    "Progman",
+    "WorkerW",
+    "Shell_TrayWnd",
+    "Shell_SecondaryTrayWnd",
+    "Windows.UI.Core.CoreWindow",
+]
+
+# -----------------------------------------------------------------------------
+# Per-Monitor Overrides (uncomment to customize primary / secondary / DISPLAY1)
+# -----------------------------------------------------------------------------
+# [monitors.secondary]
+# enabled = true
+# default = { mode = "blur", color = "#000000", opacity = 0.35 }
+# maximized = { mode = "opaque", color = "#101014", opacity = 1.0 }
+
+# -----------------------------------------------------------------------------
+# Per-App / Per-Window Rules (first matching rule wins!)
+# Run `glassbar.exe --print-windows` to inspect process names & window classes.
+# -----------------------------------------------------------------------------
+# [[rules]]
+# name = "VS Code Match"
+# enabled = true
+# process = "Code.exe"
+# when = "maximized"          # "focused" | "maximized" | "visible" | "focused_or_maximized"
+# mode = "opaque"
+# color = "#1E1E1E"
+# borders = "top"
+#
+# [[rules]]
+# name = "Browser Frosted Glass"
+# enabled = true
+# process = "chrome.exe"
+# when = "focused_or_maximized"
+# mode = "acrylic"
+# color = "#1A1B26"
+# opacity = 0.72

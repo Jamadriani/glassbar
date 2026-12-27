@@ -1,0 +1,39 @@
+[package]
+name = "glassbar"
+version = "1.0.0"
+edition = "2021"
+authors = ["Jamadri"]
+license = "MIT"
+description = "Event-driven transparent taskbar for Windows 10 written in pure Rust"
+homepage = "https://jamadriani.github.io/glassbar/"
+repository = "https://github.com/Jamadriani/glassbar"
+readme = "README.md"
+keywords = ["windows", "taskbar", "transparent", "acrylic", "win32"]
+categories = ["os::windows-apis", "gui"]
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+toml = "0.8"
+windows-sys = { version = "0.59", features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Dwm",
+    "Win32_Graphics_Gdi",
+    "Win32_Security",
+    "Win32_Storage_FileSystem",
+    "Win32_System_Console",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Power",
+    "Win32_System_Registry",
+    "Win32_System_SystemInformation",
+    "Win32_System_Threading",
+    "Win32_UI_Accessibility",
+    "Win32_UI_Shell",
+    "Win32_UI_WindowsAndMessaging",
+] }
+
+[profile.release]
+opt-level = "z"
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+strip = true
