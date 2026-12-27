@@ -181,6 +181,7 @@ impl AppState {
 
         let enable_transitions = self.config.transitions.enabled;
         let duration_ms = self.config.transitions.duration_ms;
+        let frame_ms = frame_interval_ms(self.config.transitions.fps);
         let accent_rgb = self.system_accent_rgb;
 
         let mut animating = false;
@@ -193,6 +194,7 @@ impl AppState {
                     app,
                     enable_transitions,
                     duration_ms,
+                    frame_ms,
                     accent_rgb,
                 ) {
                     animating = true;
@@ -206,6 +208,7 @@ impl AppState {
                     app,
                     enable_transitions,
                     duration_ms,
+                    frame_ms,
                     accent_rgb,
                 ) {
                     animating = true;
@@ -223,7 +226,7 @@ impl AppState {
 
     fn sync_animation_timer(&mut self, should_run: bool) {
         if should_run && !self.animation_timer_active {
-            let interval = (1000 / self.config.transitions.fps.max(15)).max(7);
+            let interval = frame_interval_ms(self.config.transitions.fps);
             unsafe {
                 SetTimer(self.hwnd, TIMER_ANIMATION, interval, None);
             }
@@ -331,6 +334,17 @@ impl AppState {
             }
         }
     }
+}
+
+/// Timer period for the requested frame rate.
+///
+/// Window timers fire on the first 15.625 ms system tick at or after their period, so asking
+/// for 16 ms often waits two ticks and halves the frame rate. Ask for just under a whole
+/// number of ticks instead.
+fn frame_interval_ms(fps: u32) -> u32 {
+    const TICK_MS: f32 = 15.625;
+    let ticks = (1000.0 / fps.max(1) as f32 / TICK_MS).round().max(1.0);
+    (ticks * TICK_MS) as u32
 }
 
 fn truncate_str(s: &str, max_chars: usize) -> String {
@@ -884,4 +898,17 @@ fn file_signature(path: &Path) -> Option<FileSig> {
         len: meta.len(),
         hash,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn frame_interval_lands_just_under_a_whole_number_of_ticks() {
+        assert_eq!(frame_interval_ms(144), 15);
+        assert_eq!(frame_interval_ms(60), 15);
+        assert_eq!(frame_interval_ms(30), 31);
+        assert_eq!(frame_interval_ms(15), 62);
+    }
 }
