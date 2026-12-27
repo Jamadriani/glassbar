@@ -4,13 +4,14 @@ use crate::accent::{
 };
 use crate::config::{Config, ProcessPriority, Rgba, TaskbarMode};
 use crate::detector::{get_window_pid, StateDetector};
+use crate::hooks::LocationHooks;
 use crate::tray::{
     is_autostart_enabled, open_file_in_editor, set_autostart, to_wide_null, TrayIcon, CMD_EXIT,
     CMD_MODE_ACRYLIC, CMD_MODE_BLUR, CMD_MODE_CLEAR, CMD_MODE_DYNAMIC, CMD_MODE_NORMAL,
     CMD_MODE_OPAQUE, CMD_OPEN_CONFIG, CMD_RELOAD_CONFIG, CMD_TOGGLE_AUTOSTART,
     CMD_TOGGLE_MAXIMIZED, CMD_TOGGLE_TRANSITIONS, WM_TRAY_ICON,
 };
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::path::{Path, PathBuf};
 use std::ptr::{null, null_mut};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -45,11 +46,11 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     RegisterWindowMessageW, SetTimer, TranslateMessage, CHILDID_SELF, DEVICE_NOTIFY_WINDOW_HANDLE,
     EVENT_OBJECT_CLOAKED, EVENT_OBJECT_DESTROY, EVENT_OBJECT_HIDE, EVENT_OBJECT_LOCATIONCHANGE,
     EVENT_OBJECT_SHOW, EVENT_OBJECT_UNCLOAKED, EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_MINIMIZEEND,
-    EVENT_SYSTEM_MINIMIZESTART, EVENT_SYSTEM_MOVESIZEEND, GWL_STYLE, MSG, OBJID_WINDOW,
-    WINEVENT_OUTOFCONTEXT, WINEVENT_SKIPOWNPROCESS, WM_APP, WM_CLOSE, WM_COMMAND, WM_DESTROY,
-    WM_DISPLAYCHANGE, WM_DWMCOLORIZATIONCOLORCHANGED, WM_ENDSESSION, WM_LBUTTONDBLCLK,
-    WM_POWERBROADCAST, WM_QUERYENDSESSION, WM_RBUTTONUP, WM_SETTINGCHANGE, WM_THEMECHANGED,
-    WM_TIMER, WNDCLASSW, WS_CHILD, WS_POPUP,
+    EVENT_SYSTEM_MINIMIZESTART, EVENT_SYSTEM_MOVESIZEEND, EVENT_SYSTEM_MOVESIZESTART, GWL_STYLE,
+    MSG, OBJID_WINDOW, WINEVENT_OUTOFCONTEXT, WINEVENT_SKIPOWNPROCESS, WM_APP, WM_CLOSE,
+    WM_COMMAND, WM_DESTROY, WM_DISPLAYCHANGE, WM_DWMCOLORIZATIONCOLORCHANGED, WM_ENDSESSION,
+    WM_LBUTTONDBLCLK, WM_POWERBROADCAST, WM_QUERYENDSESSION, WM_RBUTTONUP, WM_SETTINGCHANGE,
+    WM_THEMECHANGED, WM_TIMER, WNDCLASSW, WS_CHILD, WS_POPUP,
 };
 
 pub const APP_WINDOW_CLASS: &str = "GlassBar_ControlWindow_Class";
@@ -58,6 +59,8 @@ pub const WM_IPC_RELOAD: u32 = WM_APP + 40;
 pub const WM_IPC_QUIT: u32 = WM_APP + 41;
 pub const WM_IPC_SET_PRESET: u32 = WM_APP + 42;
 const WM_CONFIG_FILE_CHANGED: u32 = WM_APP + 43;
+/// Posted to ourselves when an event arrived while the state was busy.
+const WM_REEVALUATE: u32 = WM_APP + 44;
 
 const TIMER_DEBOUNCE: usize = 1;
 const TIMER_KEEPALIVE: usize = 2;
@@ -66,6 +69,7 @@ const TIMER_BURST: usize = 4;
 
 thread_local! {
     static APP_STATE: RefCell<Option<AppState>> = const { RefCell::new(None) };
+    static APP_HWND: Cell<HWND> = const { Cell::new(null_mut()) };
 }
 
 struct AppState {
@@ -85,6 +89,7 @@ struct AppState {
     animation_timer_active: bool,
     burst_remaining: u8,
     hooks: Vec<HWINEVENTHOOK>,
+    location_hooks: LocationHooks,
     power_notify: HPOWERNOTIFY,
     watcher_stop: Option<Arc<AtomicBool>>,
     restored: bool,
@@ -120,6 +125,74 @@ impl AppState {
                 );
             }
         }
+    }
+
+    /// With the keepalive off, events are the only thing that repairs a taskbar Explorer has
+    /// reset, so keep listening to and acting on all of them.
+    fn has_safety_net(&self) -> bool {
+        self.config.general.keepalive_ms > 0
+    }
+
+    fn setup_location_hooks(&mut self) {
+        let desktop_wide = !self.has_safety_net();
+        self.location_hooks.configure(desktop_wide);
+    }
+
+    /// Only the maximized flag of a window matters: no rules, no fullscreen tracking.
+    fn only_maximized_matters(&self) -> bool {
+        self.config.rules.is_empty() && !self.config.fullscreen.enabled
+    }
+
+    fn on_window_event(&mut self, event: u32, hwnd: HWND) {
+        match event {
+            EVENT_OBJECT_DESTROY => {
+                self.detector.forget(hwnd);
+                self.location_hooks.forget(hwnd);
+            }
+            EVENT_SYSTEM_MOVESIZESTART => {
+                self.location_hooks.begin_move(hwnd);
+                self.location_hooks
+                    .mute_if_irrelevant(hwnd, self.only_maximized_matters());
+                return;
+            }
+            EVENT_SYSTEM_MOVESIZEEND => self.location_hooks.end_move(),
+            EVENT_SYSTEM_FOREGROUND => {
+                // Also recovers if a drag ended without telling us.
+                self.location_hooks.end_move();
+                self.location_hooks.track(hwnd);
+            }
+            EVENT_OBJECT_SHOW | EVENT_OBJECT_UNCLOAKED | EVENT_SYSTEM_MINIMIZEEND => {
+                self.location_hooks.track(hwnd);
+            }
+            _ => {}
+        }
+
+        // Hooks are updated above before any window is read, so nothing slips in between.
+        if self.event_matters(event, hwnd) {
+            self.schedule_eval();
+        }
+        if event == EVENT_OBJECT_LOCATIONCHANGE {
+            self.location_hooks
+                .mute_if_irrelevant(hwnd, self.only_maximized_matters());
+        }
+    }
+
+    fn event_matters(&self, event: u32, hwnd: HWND) -> bool {
+        let quiet_kind = match event {
+            EVENT_OBJECT_LOCATIONCHANGE => true,
+            EVENT_OBJECT_SHOW
+            | EVENT_OBJECT_HIDE
+            | EVENT_OBJECT_DESTROY
+            | EVENT_OBJECT_CLOAKED
+            | EVENT_OBJECT_UNCLOAKED => self.has_safety_net(),
+            _ => false,
+        };
+        if !quiet_kind || self.taskbars.iter().any(|tb| tb.hwnd == hwnd) {
+            return true;
+        }
+        let cloak_changed = event == EVENT_OBJECT_CLOAKED || event == EVENT_OBJECT_UNCLOAKED;
+        self.detector
+            .event_matters(&self.config, hwnd, cloak_changed)
     }
 
     fn sync_config_watcher(&mut self, enable: bool) {
@@ -160,9 +233,11 @@ impl AppState {
     }
 
     fn start_burst_guard(&mut self) {
-        self.burst_remaining = 3;
+        // One quick pass, then three spread out, in case Explorer restyles the taskbar in
+        // response to the same change.
+        self.burst_remaining = 4;
         unsafe {
-            SetTimer(self.hwnd, TIMER_BURST, 80, None);
+            SetTimer(self.hwnd, TIMER_BURST, 15, None);
         }
     }
 
@@ -248,6 +323,7 @@ impl AppState {
                 self.detector.clear_cache();
                 self.apply_process_priority();
                 self.setup_timers();
+                self.setup_location_hooks();
                 self.sync_tray_visibility(want_tray);
                 self.sync_config_watcher(want_watch);
                 if !self.config.transitions.enabled || self.config.transitions.duration_ms == 0 {
@@ -320,6 +396,7 @@ impl AppState {
                     UnhookWinEvent(hook);
                 }
             }
+            self.location_hooks.release();
             if self.power_notify != 0 {
                 UnregisterPowerSettingNotification(self.power_notify);
                 self.power_notify = 0;
@@ -498,6 +575,7 @@ pub fn run(
             animation_timer_active: false,
             burst_remaining: 0,
             hooks,
+            location_hooks: LocationHooks::new(win_event_proc),
             power_notify,
             watcher_stop: None,
             restored: false,
@@ -510,6 +588,8 @@ pub fn run(
         state.sync_config_watcher(hot_reload);
         state.apply_process_priority();
         state.setup_timers();
+        state.setup_location_hooks();
+        APP_HWND.set(hwnd);
         state.evaluate_and_apply();
         state.start_burst_guard();
 
@@ -538,10 +618,9 @@ unsafe fn install_win_event_hooks() -> Vec<HWINEVENTHOOK> {
     let flags = WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS;
     let ranges = [
         (EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND),
-        (EVENT_SYSTEM_MOVESIZEEND, EVENT_SYSTEM_MOVESIZEEND),
+        (EVENT_SYSTEM_MOVESIZESTART, EVENT_SYSTEM_MOVESIZEEND),
         (EVENT_SYSTEM_MINIMIZESTART, EVENT_SYSTEM_MINIMIZEEND),
         (EVENT_OBJECT_DESTROY, EVENT_OBJECT_HIDE),
-        (EVENT_OBJECT_LOCATIONCHANGE, EVENT_OBJECT_LOCATIONCHANGE),
         (EVENT_OBJECT_CLOAKED, EVENT_OBJECT_UNCLOAKED),
     ];
 
@@ -583,14 +662,10 @@ unsafe extern "system" fn win_event_proc(
     APP_STATE.with(|cell| {
         if let Ok(mut guard) = cell.try_borrow_mut() {
             if let Some(ref mut st) = *guard {
-                if event == EVENT_OBJECT_DESTROY {
-                    let pid = get_window_pid(hwnd);
-                    if pid != 0 {
-                        st.detector.invalidate_pid(pid);
-                    }
-                }
-                st.schedule_eval();
+                st.on_window_event(event, hwnd);
             }
+        } else {
+            PostMessageW(APP_HWND.get(), WM_REEVALUATE, 0, 0);
         }
     });
 }
@@ -663,6 +738,12 @@ unsafe extern "system" fn wnd_proc(
                             st.refresh_taskbars();
                             st.evaluate_and_apply();
                         }
+                        if st.detector.foreground_moved() {
+                            st.evaluate_and_apply();
+                        }
+                        if st.burst_remaining == 4 {
+                            SetTimer(hwnd, TIMER_BURST, 80, None);
+                        }
                         if st.burst_remaining <= 1 {
                             st.burst_remaining = 0;
                             KillTimer(hwnd, TIMER_BURST);
@@ -696,6 +777,13 @@ unsafe extern "system" fn wnd_proc(
             WM_POWERBROADCAST => {
                 st.schedule_eval();
                 Some(1)
+            }
+            WM_REEVALUATE => {
+                // The missed event may have been a new or destroyed window.
+                st.location_hooks.release();
+                st.setup_location_hooks();
+                st.schedule_eval();
+                Some(0)
             }
             WM_CONFIG_FILE_CHANGED | WM_IPC_RELOAD => {
                 st.reload_config();

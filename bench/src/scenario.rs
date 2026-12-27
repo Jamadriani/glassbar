@@ -37,35 +37,41 @@ pub fn cpu(exe: &str, visible: usize, hidden: usize) {
     let host = d.spawn_host(1, visible, hidden);
     let win = host.wins[visible / 2];
     let child = unsafe { GetWindow(host.wins[0], GW_CHILD) };
-    println!("{exe}  visible={visible} hidden={hidden}   (kilocycles, median of 5)");
-    for keep in ["0", "250"] {
-        let (copy, cfg) = private_copy(exe, &CONFIG.replace("KEEP", keep));
-        let pi = d.spawn(&format!("\"{}\" --config \"{}\"", copy.display(), cfg.display()), 0);
-        let app = wait_for("GlassBar", || find(APP));
-        sleep(700);
-        let run = |label: &str, n: usize, f: &dyn Fn()| {
-            let mut v: Vec<f64> = (0..5).map(|_| {
-                let a = cycles(pi.hProcess);
-                f();
-                sleep(400); // let trailing timers and the burst guard finish
-                (cycles(pi.hProcess) - a) as f64 / 1000.0
-            }).collect();
-            let m = median(&mut v);
-            println!("  {label:<34} {m:>12.0} total {:>10.2} per event", m / n as f64);
-        };
-        unsafe {
-            if keep == "0" {
-                run("drag 1 window, 1000 moves @500Hz", 1000, &|| paced(1000, 500, |i| { SetWindowPos(win, std::ptr::null_mut(), 100 + (i % 300) as i32, 100, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE); }));
-                run("caret events, 1000 @500Hz", 1000, &|| paced(1000, 500, |_| NotifyWinEvent(EVENT_OBJECT_LOCATIONCHANGE, win, OBJID_CARET, 0)));
-                run("child window moves, 1000 @500Hz", 1000, &|| paced(1000, 500, |i| { SetWindowPos(child, std::ptr::null_mut(), (i % 50) as i32, 0, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE); }));
-                run("popup show/hide, 200 @50Hz", 200, &|| paced(200, 50, |i| { ShowWindow(win, if i % 2 == 0 { SW_HIDE } else { SW_SHOWNOACTIVATE }); }));
-                run("maximize/restore, 40 @4Hz", 40, &|| paced(40, 4, |i| { ShowWindow(win, if i % 2 == 0 { SW_MAXIMIZE } else { SW_RESTORE }); }));
-            }
-            run(&format!("idle 5s, keepalive {keep}"), 1, &|| sleep(5000));
-        }
-        quit(app, &pi);
-        cleanup(&copy);
+    println!("{exe}  visible={visible} hidden={hidden}   (kilocycles above idle, median of 5)");
+    let (copy, cfg) = private_copy(exe, &CONFIG.replace("KEEP", "250"));
+    let pi = d.spawn(&format!("\"{}\" --config \"{}\"", copy.display(), cfg.display()), 0);
+    let app = wait_for("GlassBar", || find(APP));
+    sleep(1500);
+    // Idle rate first; every scenario below has it subtracted.
+    let mut idle: Vec<f64> = (0..5).map(|_| { let a = cycles(pi.hProcess); sleep(2000); (cycles(pi.hProcess) - a) as f64 / 2e6 }).collect();
+    let idle = median(&mut idle);
+    println!("  {:<44} {idle:>12.1} per ms", "idle, default keepalive");
+    let run = |label: &str, n: usize, f: &dyn Fn()| {
+        let mut v: Vec<f64> = (0..5).map(|_| {
+            let (a, t) = (cycles(pi.hProcess), Instant::now());
+            f();
+            sleep(400); // let trailing timers and the burst guard finish
+            (cycles(pi.hProcess) - a) as f64 / 1000.0 - idle * t.elapsed().as_secs_f64() * 1000.0
+        }).collect();
+        let m = median(&mut v);
+        println!("  {label:<44} {m:>12.0} total {:>9.2} per event", m / n as f64);
+    };
+    let mv = |h: HWND, i: usize| unsafe { SetWindowPos(h, std::ptr::null_mut(), 100 + (i % 300) as i32, 100, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE); };
+    unsafe {
+        run("user drags a window, 1000 moves @500Hz", 1000, &|| {
+            NotifyWinEvent(EVENT_SYSTEM_MOVESIZESTART, win, OBJID_WINDOW, 0);
+            paced(1000, 500, |i| mv(win, i));
+            NotifyWinEvent(EVENT_SYSTEM_MOVESIZEEND, win, OBJID_WINDOW, 0);
+        });
+        run("app moves its own window, 1000 @500Hz", 1000, &|| paced(1000, 500, |i| mv(win, i)));
+        run("events from a windowless thread, 1000 @500Hz", 1000, &|| paced(1000, 500, |_| NotifyWinEvent(EVENT_OBJECT_LOCATIONCHANGE, app, OBJID_CURSOR, 0)));
+        run("caret events, 1000 @500Hz", 1000, &|| paced(1000, 500, |_| NotifyWinEvent(EVENT_OBJECT_LOCATIONCHANGE, win, OBJID_CARET, 0)));
+        run("child window moves, 1000 @500Hz", 1000, &|| paced(1000, 500, |i| mv(child, i)));
+        run("popup show/hide, 200 @50Hz", 200, &|| paced(200, 50, |i| { ShowWindow(win, if i % 2 == 0 { SW_HIDE } else { SW_SHOWNOACTIVATE }); }));
+        run("maximize/restore, 40 @4Hz", 40, &|| paced(40, 4, |i| { ShowWindow(win, if i % 2 == 0 { SW_MAXIMIZE } else { SW_RESTORE }); }));
     }
+    quit(app, &pi);
+    cleanup(&copy);
 }
 
 static SEEN: Mutex<Option<Instant>> = Mutex::new(None);
