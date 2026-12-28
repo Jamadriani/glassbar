@@ -83,7 +83,7 @@ pub fn private_copy(exe: &str, config: &str) -> (PathBuf, PathBuf) {
     let needle = b"GlassBar_SingleInstance_v1";
     let mut hits = 0;
     for i in 0..bytes.len() - needle.len() {
-        if &bytes[i..i + needle.len()] == needle { bytes[i..i + 8].copy_from_slice(b"BenchBar"); hits += 1; }
+        if &bytes[i..i + needle.len()] == needle { bytes[i..i + 8].copy_from_slice(format!("B{:07x}", std::process::id()).as_bytes()); hits += 1; }
     }
     if hits == 0 {
         let wide: Vec<u8> = needle.iter().flat_map(|&b| [b, 0]).collect();

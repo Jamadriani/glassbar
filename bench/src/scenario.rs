@@ -7,7 +7,7 @@ use windows_sys::Win32::System::Threading::*;
 use windows_sys::Win32::UI::Accessibility::NotifyWinEvent;
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
-const CONFIG: &str = "[general]\nkeepalive_ms = KEEP\nshow_tray_icon = false\n";
+const CONFIG: &str = "[general]\npriority = \"PRIO\"\nkeepalive_ms = KEEP\nshow_tray_icon = false\n";
 const APP: &str = "GlassBar_ControlWindow_Class";
 const QUIT: u32 = WM_APP + 41;
 
@@ -38,7 +38,7 @@ pub fn cpu(exe: &str, visible: usize, hidden: usize) {
     let win = host.wins[visible / 2];
     let child = unsafe { GetWindow(host.wins[0], GW_CHILD) };
     println!("{exe}  visible={visible} hidden={hidden}   (kilocycles above idle, median of 5)");
-    let (copy, cfg) = private_copy(exe, &CONFIG.replace("KEEP", "250"));
+    let (copy, cfg) = private_copy(exe, &CONFIG.replace("PRIO", &std::env::var("PRIO").unwrap_or("below_normal".into())).replace("KEEP", "250"));
     let pi = d.spawn(&format!("\"{}\" --config \"{}\"", copy.display(), cfg.display()), 0);
     let app = wait_for("GlassBar", || find(APP));
     sleep(1500);
@@ -80,29 +80,33 @@ pub fn cpu(exe: &str, visible: usize, hidden: usize) {
 static SEEN: Mutex<Option<Instant>> = Mutex::new(None);
 static WATCH: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
+/// Measuring threads must not compete with the load they measure.
+fn urgent() { unsafe { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_TIME_CRITICAL); } }
+
 /// Spin on the window's own maximized flag: the earliest instant the change exists at all.
 fn observer() {
     use std::sync::atomic::Ordering::Relaxed;
-    std::thread::spawn(|| loop {
+    std::thread::spawn(|| { urgent(); loop {
         let h = WATCH.swap(0, Relaxed);
-        if h == 0 { std::hint::spin_loop(); continue; }
+        if h == 0 { sleep(1); continue; }
         let was = unsafe { IsZoomed(h as HWND) };
         while unsafe { IsZoomed(h as HWND) } == was { std::hint::spin_loop(); }
         *SEEN.lock().unwrap() = Some(Instant::now());
-    });
+    } });
 }
 
-pub fn latency(exe: &str, visible: usize, hidden: usize, reps: usize) {
+pub fn latency(exe: &str, visible: usize, hidden: usize, reps: usize, busy: usize) {
     let d = Desk::enter();
     let host = d.spawn_host(1, visible, hidden);
     let win = host.wins[visible / 2];
-    let (copy, cfg) = private_copy(exe, &CONFIG.replace("KEEP", "250"));
+    let (copy, cfg) = private_copy(exe, &CONFIG.replace("PRIO", &std::env::var("PRIO").unwrap_or("below_normal".into())).replace("KEEP", "250"));
     let log: trace::Log = Arc::new(Mutex::new(vec![]));
     let (cmd, l2, name) = (format!("\"{}\" --config \"{}\"", copy.display(), cfg.display()), log.clone(), d.name.clone());
     let (tx, rx) = std::sync::mpsc::channel();
     let t = std::thread::spawn(move || {
         let pi = Desk { name }.spawn(&cmd, DEBUG_ONLY_THIS_PROCESS);
         tx.send((pi.hProcess as usize, pi.hThread as usize)).unwrap();
+        urgent();
         trace::pump(pi, l2);
     });
     let _ = rx.recv();
@@ -115,6 +119,9 @@ pub fn latency(exe: &str, visible: usize, hidden: usize, reps: usize) {
     unsafe { windows_sys::Win32::System::Performance::QueryPerformanceFrequency(&mut hz) };
     observer();
     sleep(100);
+    urgent();
+    unsafe { SetPriorityClass(host.pi.hProcess, HIGH_PRIORITY_CLASS); }
+    for _ in 0..busy { std::thread::spawn(|| { unsafe { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_NORMAL); } loop { std::hint::spin_loop(); } }); }
     let mut shown = false;
     for i in 0..reps {
         let before = log.lock().unwrap().last().expect("no styling calls seen").policy;
@@ -123,11 +130,15 @@ pub fn latency(exe: &str, visible: usize, hidden: usize, reps: usize) {
         *SEEN.lock().unwrap() = None;
         WATCH.store(win as usize, std::sync::atomic::Ordering::Relaxed);
         unsafe { RemovePropW(win, w("t").as_ptr()); }
-        sleep(2);
+        sleep(6);
         let t0 = Instant::now();
         // The app maximizes itself on its own thread, like a click on its caption button.
         unsafe { PostMessageW(win, WM_SYSCOMMAND, if i % 2 == 0 { SC_MAXIMIZE } else { SC_RESTORE } as usize, 0); }
         sleep(700);
+        // Starved builds can take seconds. Wait for the change, then for the fade to end.
+        while t0.elapsed().as_secs() < 15 && !log.lock().unwrap()[from..].iter().any(|c| c.at >= t0 && c.policy != before) { sleep(20); }
+        if t0.elapsed().as_secs() >= 15 { println!("{exe} busy_threads={busy}\n  NO REACTION within 15 s (toggle {i})"); std::process::exit(1); }
+        if t0.elapsed().as_millis() > 760 { sleep(500); }
         let calls: Vec<_> = log.lock().unwrap()[from..].iter().filter(|c| c.at >= t0).copied().collect();
         let end = calls.last().expect("no calls").policy;
         assert_ne!(end, before, "state did not change");
@@ -145,7 +156,7 @@ pub fn latency(exe: &str, visible: usize, hidden: usize, reps: usize) {
         frames.push(calls.iter().filter(|c| { let n = c.policy != p; p = c.policy; n }).count() as f64);
     }
     let max = |v: &[f64]| v.iter().copied().fold(0.0, f64::max);
-    println!("{exe}  visible={visible} hidden={hidden} reps={reps}");
+    println!("{exe}  visible={visible} hidden={hidden} reps={reps} busy_threads={busy}");
     println!("  first visible change  median {:.2} ms  worst {:.2} ms", median(&mut first), max(&first));
     println!("  ..after window changed median {:.2} ms  worst {:.2} ms", median(&mut react), max(&react));
     println!("  ..after Windows' event   median {:.3} ms  worst {:.2} ms", median(&mut own), max(&own));
@@ -164,7 +175,7 @@ pub fn idle(exes: &[String]) {
         let mut out: Vec<Vec<f64>> = vec![vec![]; exes.len()];
         for _ in 0..5 {
             for (i, exe) in exes.iter().enumerate() {
-                let (copy, cfg) = private_copy(exe, &CONFIG.replace("KEEP", keep));
+                let (copy, cfg) = private_copy(exe, &CONFIG.replace("PRIO", &std::env::var("PRIO").unwrap_or("below_normal".into())).replace("KEEP", keep));
                 let pi = d.spawn(&format!("\"{}\" --config \"{}\"", copy.display(), cfg.display()), 0);
                 let app = wait_for("GlassBar", || find(APP));
                 sleep(1500);

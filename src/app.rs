@@ -35,9 +35,10 @@ const GUID_POWER_SAVING_STATUS: GUID = GUID {
     data4: [0xAC, 0x77, 0xFE, 0xCC, 0xED, 0x2E, 0xEE, 0xA5],
 };
 use windows_sys::Win32::System::Threading::{
-    CreateEventW, GetCurrentProcess, OpenProcess, SetEvent, SetPriorityClass,
-    WaitForMultipleObjects, WaitForSingleObject, BELOW_NORMAL_PRIORITY_CLASS, IDLE_PRIORITY_CLASS,
-    INFINITE, NORMAL_PRIORITY_CLASS, PROCESS_SYNCHRONIZE,
+    CreateEventW, GetCurrentProcess, GetCurrentThread, OpenProcess, SetEvent, SetPriorityClass,
+    SetThreadPriority, WaitForMultipleObjects, WaitForSingleObject, BELOW_NORMAL_PRIORITY_CLASS,
+    IDLE_PRIORITY_CLASS, INFINITE, NORMAL_PRIORITY_CLASS, PROCESS_SYNCHRONIZE,
+    THREAD_PRIORITY_HIGHEST, THREAD_PRIORITY_NORMAL,
 };
 use windows_sys::Win32::UI::Accessibility::{SetWinEventHook, UnhookWinEvent, HWINEVENTHOOK};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
@@ -97,13 +98,17 @@ struct AppState {
 
 impl AppState {
     fn apply_process_priority(&self) {
-        let class = match self.config.general.priority {
-            ProcessPriority::Normal => NORMAL_PRIORITY_CLASS,
-            ProcessPriority::BelowNormal => BELOW_NORMAL_PRIORITY_CLASS,
-            ProcessPriority::Idle => IDLE_PRIORITY_CLASS,
+        // At plain below-normal the taskbar stops reacting for as long as other programs keep
+        // every core busy. Lifting only this thread puts it level with an ordinary program's
+        // (base priority 8), never above one, for the fraction of a millisecond it needs.
+        let (class, thread) = match self.config.general.priority {
+            ProcessPriority::Normal => (NORMAL_PRIORITY_CLASS, THREAD_PRIORITY_NORMAL),
+            ProcessPriority::BelowNormal => (BELOW_NORMAL_PRIORITY_CLASS, THREAD_PRIORITY_HIGHEST),
+            ProcessPriority::Idle => (IDLE_PRIORITY_CLASS, THREAD_PRIORITY_NORMAL),
         };
         unsafe {
             SetPriorityClass(GetCurrentProcess(), class);
+            SetThreadPriority(GetCurrentThread(), thread);
         }
     }
 
