@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.1.0 · 2026-12-28
+
+- Start changing the taskbar about 0.8 ms after Windows reports a maximized window, down from about 29 ms. Median of 16 on one PC.
+- Keep reacting while other programs use every core. 1.0.0 could stay stuck until they finished.
+- Draw every frame of a transition instead of about half of them.
+- Ignore window events that cannot change the taskbar. Dragging a window no longer costs measurable CPU. Each maximize costs about 15% more.
+- Style the taskbar at launch without waiting for the notification area.
+- Fix a wrong process name in app rules after Windows reused a process ID.
+
 ## 1.0.0 · 2026-12-27
 
 First public release for Windows 10 x64.

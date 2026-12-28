@@ -41,39 +41,156 @@ pub(crate) struct TopWindowInfo {
     pub title_lower: String,
 }
 
+/// Everything about a window that can change the taskbar and is cheap to read.
+///
+/// Both the full scan and the per-event check read it through `WindowFacts::read`, so an event
+/// is only ever ignored when a full scan would have reached the same answer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct WindowFacts {
+    monitor: HMONITOR,
+    is_maximized: bool,
+    is_fullscreen: bool,
+}
+
+impl WindowFacts {
+    /// `None` when the window cannot affect the taskbar in its current state.
+    fn read(hwnd: HWND, cfg: &Config) -> Option<Self> {
+        unsafe {
+            if IsWindowVisible(hwnd) == 0 || IsIconic(hwnd) != 0 {
+                return None;
+            }
+            let is_maximized = IsZoomed(hwnd) != 0;
+            // Without rules only maximized or fullscreen windows count, so most windows
+            // are settled here before any call that has to enter the kernel.
+            let any_window_counts = !cfg.rules.is_empty();
+            if !any_window_counts && !is_maximized && !cfg.fullscreen.enabled {
+                return None;
+            }
+            let style = GetWindowLongW(hwnd, GWL_STYLE) as u32;
+            if (style & WS_CHILD) != 0 {
+                return None;
+            }
+            let ex_style = GetWindowLongW(hwnd, GWL_EXSTYLE) as u32;
+            if (ex_style & WS_EX_TOOLWINDOW) != 0 {
+                return None;
+            }
+            // Skip completely invisible layered overlay windows (LWA_ALPHA == 0).
+            if (ex_style & WS_EX_LAYERED) != 0 {
+                let mut alpha: u8 = 255;
+                let mut flags: u32 = 0;
+                if GetLayeredWindowAttributes(hwnd, null_mut(), &mut alpha, &mut flags) != 0
+                    && (flags & LWA_ALPHA) != 0
+                    && alpha == 0
+                {
+                    return None;
+                }
+            }
+            // Skip zero-area helper windows.
+            let mut wr: RECT = std::mem::zeroed();
+            if GetWindowRect(hwnd, &mut wr) == 0 || wr.right <= wr.left || wr.bottom <= wr.top {
+                return None;
+            }
+            let monitor = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+            let is_fullscreen = cfg.fullscreen.enabled && is_window_fullscreen(hwnd, monitor, wr);
+            if !any_window_counts && !is_maximized && !is_fullscreen {
+                return None;
+            }
+            Some(Self {
+                monitor,
+                is_maximized,
+                is_fullscreen,
+            })
+        }
+    }
+}
+
 /// Fast, cached Windows 10 desktop & window state detector.
 pub struct StateDetector {
-    /// Cached PID -> lowercase executable name (e.g., `"code.exe"`).
-    pid_cache: HashMap<u32, String>,
+    /// Window -> owning PID and lowercase executable name (e.g., `"code.exe"`).
+    process_cache: HashMap<isize, (u32, String)>,
+    /// Windows that counted in the last scan, with what was true of them then.
+    seen: Vec<(HWND, WindowFacts)>,
+    seen_foreground: HWND,
+    /// The answer depends on window titles, which change without any event we listen to.
+    title_sensitive: bool,
+    /// False until a scan has run, and after anything that invalidates `seen`.
+    primed: bool,
 }
 
 impl StateDetector {
     pub fn new() -> Self {
         Self {
-            pid_cache: HashMap::with_capacity(64),
+            process_cache: HashMap::with_capacity(64),
+            seen: Vec::with_capacity(16),
+            seen_foreground: null_mut(),
+            title_sensitive: false,
+            primed: false,
         }
     }
 
-    pub fn invalidate_pid(&mut self, pid: u32) {
-        self.pid_cache.remove(&pid);
+    /// Drop what is cached about a destroyed window.
+    pub fn forget(&mut self, hwnd: HWND) {
+        self.process_cache.remove(&(hwnd as isize));
     }
 
+    /// Forget everything; the next event is always evaluated in full.
     pub fn clear_cache(&mut self) {
-        self.pid_cache.clear();
+        self.process_cache.clear();
+        self.primed = false;
     }
 
-    fn process_name_lower(&mut self, pid: u32) -> String {
+    /// Could this event have changed the answer given by the last `evaluate_all`?
+    ///
+    /// `cloak_changed` is set for cloaking events: cloaking is not part of `WindowFacts`
+    /// because reading it is slow, and Windows reports every change to it.
+    pub fn event_matters(&self, cfg: &Config, hwnd: HWND, cloak_changed: bool) -> bool {
+        if !self.primed || self.title_sensitive {
+            return true;
+        }
+        let (was, now) = self.facts_then_and_now(cfg, hwnd);
+        was != now || (cloak_changed && now.is_some()) || self.foreground_moved()
+    }
+
+    /// True when this window alone is no longer what the last scan saw.
+    pub fn window_changed(&self, cfg: &Config, hwnd: HWND) -> bool {
+        let (was, now) = self.facts_then_and_now(cfg, hwnd);
+        was != now
+    }
+
+    fn facts_then_and_now(
+        &self,
+        cfg: &Config,
+        hwnd: HWND,
+    ) -> (Option<WindowFacts>, Option<WindowFacts>) {
+        let was = self.seen.iter().find(|(h, _)| *h == hwnd).map(|(_, f)| *f);
+        let now = needs_window_scan(cfg)
+            .then(|| WindowFacts::read(hwnd, cfg))
+            .flatten();
+        (was, now)
+    }
+
+    /// True when the foreground window is not the one last evaluated.
+    pub fn foreground_moved(&self) -> bool {
+        unsafe { GetForegroundWindow() != self.seen_foreground }
+    }
+
+    fn process_name_lower(&mut self, hwnd: HWND) -> String {
+        let pid = get_window_pid(hwnd);
         if pid == 0 {
             return String::new();
         }
-        if let Some(cached) = self.pid_cache.get(&pid) {
-            return cached.clone();
+        // Checking the PID too covers a recycled window handle.
+        if let Some((cached_pid, name)) = self.process_cache.get(&(hwnd as isize)) {
+            if *cached_pid == pid {
+                return name.clone();
+            }
         }
         let name = query_process_exe_lower(pid);
-        if self.pid_cache.len() >= 256 {
-            self.pid_cache.clear();
+        if self.process_cache.len() >= 256 {
+            self.process_cache.clear();
         }
-        self.pid_cache.insert(pid, name.clone());
+        self.process_cache
+            .insert(hwnd as isize, (pid, name.clone()));
         name
     }
 
@@ -84,14 +201,14 @@ impl StateDetector {
         taskbars: &[TaskbarInfo],
     ) -> Vec<(HWND, ResolvedAppearance)> {
         let fg_hwnd = unsafe { GetForegroundWindow() };
+        self.seen_foreground = fg_hwnd;
+        self.title_sensitive = cfg.rules.iter().any(|r| r.title_lower.is_some());
+        self.seen.clear();
+        self.primed = true;
         let (shell_overlay, overlay_monitor) = self.detect_shell_overlay(fg_hwnd);
         let battery_saver = cfg.battery_saver.enabled && is_battery_saver_active();
 
-        // Only scan windows if any state or rule actually depends on them.
-        let need_window_scan =
-            cfg.maximized.enabled || cfg.fullscreen.enabled || !cfg.rules.is_empty();
-
-        let windows = if need_window_scan {
+        let windows = if needs_window_scan(cfg) {
             self.collect_relevant_windows(cfg, fg_hwnd)
         } else {
             Vec::new()
@@ -122,8 +239,7 @@ impl StateDetector {
             return (ShellOverlayState::TaskViewOpened, null_mut());
         }
 
-        let pid = get_window_pid(fg_hwnd);
-        let proc_name = self.process_name_lower(pid);
+        let proc_name = self.process_name_lower(fg_hwnd);
         let mon = unsafe { MonitorFromWindow(fg_hwnd, MONITOR_DEFAULTTONEAREST) };
 
         match proc_name.as_str() {
@@ -133,6 +249,7 @@ impl StateDetector {
             }
             "shellexperiencehost.exe" => {
                 if cls == "windows.ui.core.corewindow" {
+                    self.title_sensitive = true;
                     let title = get_window_title_lower(fg_hwnd);
                     if title.contains("start") {
                         return (ShellOverlayState::StartOpened, mon);
@@ -143,6 +260,7 @@ impl StateDetector {
                 }
             }
             "explorer.exe" if cls == "windows.ui.core.corewindow" => {
+                self.title_sensitive = true;
                 let title = get_window_title_lower(fg_hwnd);
                 if title.contains("task view") {
                     return (ShellOverlayState::TaskViewOpened, null_mut());
@@ -165,52 +283,16 @@ impl StateDetector {
 
         unsafe extern "system" fn enum_cb(hwnd: HWND, lparam: LPARAM) -> BOOL {
             let ctx = &mut *(lparam as *mut EnumCtx);
-            if IsWindowVisible(hwnd) == 0 || IsIconic(hwnd) != 0 {
+            let Some(facts) = WindowFacts::read(hwnd, ctx.cfg) else {
                 return TRUE;
-            }
-            let style = GetWindowLongW(hwnd, GWL_STYLE) as u32;
-            if (style & WS_CHILD) != 0 {
-                return TRUE;
-            }
-            let ex_style = GetWindowLongW(hwnd, GWL_EXSTYLE) as u32;
-            if (ex_style & WS_EX_TOOLWINDOW) != 0 {
-                return TRUE;
-            }
+            };
+            // Remembered even if a filter below rejects it: class and process never change,
+            // and cloaking has its own events.
+            ctx.detector.seen.push((hwnd, facts));
             if is_window_cloaked(hwnd) {
                 return TRUE;
             }
-            // Skip completely invisible layered overlay windows (LWA_ALPHA == 0).
-            if (ex_style & WS_EX_LAYERED) != 0 {
-                let mut alpha: u8 = 255;
-                let mut flags: u32 = 0;
-                if GetLayeredWindowAttributes(hwnd, null_mut(), &mut alpha, &mut flags) != 0
-                    && (flags & LWA_ALPHA) != 0
-                    && alpha == 0
-                {
-                    return TRUE;
-                }
-            }
-
-            // Skip zero-area helper windows.
-            let mut wr: RECT = std::mem::zeroed();
-            if GetWindowRect(hwnd, &mut wr) == 0 || wr.right <= wr.left || wr.bottom <= wr.top {
-                return TRUE;
-            }
-
             let is_focused = hwnd == ctx.fg_hwnd;
-            let is_maximized = IsZoomed(hwnd) != 0;
-
-            let monitor = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
-            let is_fullscreen = if ctx.cfg.fullscreen.enabled {
-                is_window_fullscreen(hwnd, monitor, wr)
-            } else {
-                false
-            };
-
-            // Fast-path skip if we have no rules and this window isn't maximized/fullscreen.
-            if ctx.cfg.rules.is_empty() && !is_maximized && !is_fullscreen {
-                return TRUE;
-            }
 
             let class_lower = get_class_name_lower(hwnd);
             // Never let taskbar windows themselves trigger maximized/fullscreen/app states.
@@ -226,8 +308,7 @@ impl StateDetector {
                 return TRUE;
             }
 
-            let pid = get_window_pid(hwnd);
-            let process_lower = ctx.detector.process_name_lower(pid);
+            let process_lower = ctx.detector.process_name_lower(hwnd);
             if ctx
                 .cfg
                 .ignore_processes_lower
@@ -244,10 +325,10 @@ impl StateDetector {
             };
 
             ctx.out.push(TopWindowInfo {
-                monitor,
+                monitor: facts.monitor,
                 is_focused,
-                is_maximized,
-                is_fullscreen,
+                is_maximized: facts.is_maximized,
+                is_fullscreen: facts.is_fullscreen,
                 process_lower,
                 class_lower,
                 title_lower,
@@ -268,6 +349,11 @@ impl StateDetector {
         }
         ctx.out
     }
+}
+
+/// Only scan windows if any state or rule actually depends on them.
+fn needs_window_scan(cfg: &Config) -> bool {
+    cfg.maximized.enabled || cfg.fullscreen.enabled || !cfg.rules.is_empty()
 }
 
 pub(crate) fn resolve_for_taskbar(
@@ -852,5 +938,89 @@ color = "#00BB00"
             &[],
         );
         assert_eq!(a_def.mode, TaskbarMode::Clear);
+    }
+
+    #[test]
+    fn events_matter_only_when_a_full_scan_would_answer_differently() {
+        use crate::test_windows::{enter_private_desktop, window};
+        use windows_sys::Win32::UI::WindowsAndMessaging::{
+            DestroyWindow, SetWindowPos, ShowWindow, SWP_NOACTIVATE, SWP_NOZORDER, SW_HIDE,
+            SW_MAXIMIZE, SW_RESTORE, SW_SHOWNA,
+        };
+        enter_private_desktop("gate");
+        let cfg = Config::from_toml_str(DEFAULT_CONFIG_TOML).unwrap();
+        let hwnd = window(0);
+        let tool = window(WS_EX_TOOLWINDOW);
+        let mut det = StateDetector::new();
+        assert!(det.event_matters(&cfg, hwnd, false), "nothing scanned yet");
+        det.evaluate_all(&cfg, &[]);
+
+        unsafe {
+            assert!(!det.event_matters(&cfg, hwnd, false));
+            SetWindowPos(
+                hwnd,
+                null_mut(),
+                50,
+                50,
+                400,
+                300,
+                SWP_NOZORDER | SWP_NOACTIVATE,
+            );
+            assert!(
+                !det.event_matters(&cfg, hwnd, false),
+                "a move is not a change"
+            );
+            ShowWindow(tool, SW_MAXIMIZE);
+            assert!(
+                !det.event_matters(&cfg, tool, false),
+                "tool windows never count"
+            );
+
+            ShowWindow(hwnd, SW_MAXIMIZE);
+            assert!(det.event_matters(&cfg, hwnd, false));
+            det.evaluate_all(&cfg, &[]);
+            assert!(
+                !det.event_matters(&cfg, hwnd, false),
+                "already accounted for"
+            );
+            assert!(det.event_matters(&cfg, hwnd, true), "it may be cloaked now");
+
+            ShowWindow(hwnd, SW_HIDE);
+            assert!(det.event_matters(&cfg, hwnd, false));
+            det.evaluate_all(&cfg, &[]);
+            ShowWindow(hwnd, SW_SHOWNA);
+            assert!(det.event_matters(&cfg, hwnd, false));
+            det.evaluate_all(&cfg, &[]);
+            ShowWindow(hwnd, SW_RESTORE);
+            assert!(det.event_matters(&cfg, hwnd, false));
+            ShowWindow(hwnd, SW_MAXIMIZE);
+            det.evaluate_all(&cfg, &[]);
+            DestroyWindow(hwnd);
+            assert!(det.event_matters(&cfg, hwnd, false));
+            det.clear_cache();
+            assert!(det.event_matters(&cfg, tool, false), "cache was dropped");
+            DestroyWindow(tool);
+        }
+    }
+
+    #[test]
+    fn title_rules_and_recycled_windows_are_never_answered_from_cache() {
+        use crate::test_windows::{enter_private_desktop, window};
+        enter_private_desktop("titles");
+        let cfg = Config::from_toml_str(
+            "[[rules]]\ntitle_contains = \"x\"\nwhen = \"visible\"\nmode = \"blur\"\n",
+        )
+        .unwrap();
+        let hwnd = window(0);
+        let mut det = StateDetector::new();
+        det.evaluate_all(&cfg, &[]);
+        assert!(det.event_matters(&cfg, hwnd, false));
+
+        // Same handle, but the cached name belongs to a process that is gone.
+        det.process_cache
+            .insert(hwnd as isize, (u32::MAX, "gone.exe".to_string()));
+        assert_ne!(det.process_name_lower(hwnd), "gone.exe");
+        det.forget(hwnd);
+        assert!(!det.process_cache.contains_key(&(hwnd as isize)));
     }
 }

@@ -4,16 +4,16 @@ use crate::accent::{
 };
 use crate::config::{Config, ProcessPriority, Rgba, TaskbarMode};
 use crate::detector::{get_window_pid, StateDetector};
+use crate::hooks::LocationHooks;
 use crate::tray::{
     is_autostart_enabled, open_file_in_editor, set_autostart, to_wide_null, TrayIcon, CMD_EXIT,
     CMD_MODE_ACRYLIC, CMD_MODE_BLUR, CMD_MODE_CLEAR, CMD_MODE_DYNAMIC, CMD_MODE_NORMAL,
     CMD_MODE_OPAQUE, CMD_OPEN_CONFIG, CMD_RELOAD_CONFIG, CMD_TOGGLE_AUTOSTART,
     CMD_TOGGLE_MAXIMIZED, CMD_TOGGLE_TRANSITIONS, WM_TRAY_ICON,
 };
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::path::{Path, PathBuf};
 use std::ptr::{null, null_mut};
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
 use windows_sys::core::GUID;
@@ -35,8 +35,10 @@ const GUID_POWER_SAVING_STATUS: GUID = GUID {
     data4: [0xAC, 0x77, 0xFE, 0xCC, 0xED, 0x2E, 0xEE, 0xA5],
 };
 use windows_sys::Win32::System::Threading::{
-    GetCurrentProcess, OpenProcess, SetPriorityClass, WaitForSingleObject,
-    BELOW_NORMAL_PRIORITY_CLASS, IDLE_PRIORITY_CLASS, NORMAL_PRIORITY_CLASS, PROCESS_SYNCHRONIZE,
+    CreateEventW, GetCurrentProcess, GetCurrentThread, OpenProcess, SetEvent, SetPriorityClass,
+    SetThreadPriority, WaitForMultipleObjects, WaitForSingleObject, BELOW_NORMAL_PRIORITY_CLASS,
+    IDLE_PRIORITY_CLASS, INFINITE, NORMAL_PRIORITY_CLASS, PROCESS_SYNCHRONIZE,
+    THREAD_PRIORITY_HIGHEST, THREAD_PRIORITY_NORMAL,
 };
 use windows_sys::Win32::UI::Accessibility::{SetWinEventHook, UnhookWinEvent, HWINEVENTHOOK};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
@@ -45,11 +47,11 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     RegisterWindowMessageW, SetTimer, TranslateMessage, CHILDID_SELF, DEVICE_NOTIFY_WINDOW_HANDLE,
     EVENT_OBJECT_CLOAKED, EVENT_OBJECT_DESTROY, EVENT_OBJECT_HIDE, EVENT_OBJECT_LOCATIONCHANGE,
     EVENT_OBJECT_SHOW, EVENT_OBJECT_UNCLOAKED, EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_MINIMIZEEND,
-    EVENT_SYSTEM_MINIMIZESTART, EVENT_SYSTEM_MOVESIZEEND, GWL_STYLE, MSG, OBJID_WINDOW,
-    WINEVENT_OUTOFCONTEXT, WINEVENT_SKIPOWNPROCESS, WM_APP, WM_CLOSE, WM_COMMAND, WM_DESTROY,
-    WM_DISPLAYCHANGE, WM_DWMCOLORIZATIONCOLORCHANGED, WM_ENDSESSION, WM_LBUTTONDBLCLK,
-    WM_POWERBROADCAST, WM_QUERYENDSESSION, WM_RBUTTONUP, WM_SETTINGCHANGE, WM_THEMECHANGED,
-    WM_TIMER, WNDCLASSW, WS_CHILD, WS_POPUP,
+    EVENT_SYSTEM_MINIMIZESTART, EVENT_SYSTEM_MOVESIZEEND, EVENT_SYSTEM_MOVESIZESTART, GWL_STYLE,
+    MSG, OBJID_WINDOW, WINEVENT_OUTOFCONTEXT, WINEVENT_SKIPOWNPROCESS, WM_APP, WM_CLOSE,
+    WM_COMMAND, WM_DESTROY, WM_DISPLAYCHANGE, WM_DWMCOLORIZATIONCOLORCHANGED, WM_ENDSESSION,
+    WM_LBUTTONDBLCLK, WM_POWERBROADCAST, WM_QUERYENDSESSION, WM_RBUTTONUP, WM_SETTINGCHANGE,
+    WM_THEMECHANGED, WM_TIMER, WNDCLASSW, WS_CHILD, WS_POPUP,
 };
 
 pub const APP_WINDOW_CLASS: &str = "GlassBar_ControlWindow_Class";
@@ -58,6 +60,8 @@ pub const WM_IPC_RELOAD: u32 = WM_APP + 40;
 pub const WM_IPC_QUIT: u32 = WM_APP + 41;
 pub const WM_IPC_SET_PRESET: u32 = WM_APP + 42;
 const WM_CONFIG_FILE_CHANGED: u32 = WM_APP + 43;
+/// Posted to ourselves when an event arrived while the state was busy.
+const WM_REEVALUATE: u32 = WM_APP + 44;
 
 const TIMER_DEBOUNCE: usize = 1;
 const TIMER_KEEPALIVE: usize = 2;
@@ -66,6 +70,7 @@ const TIMER_BURST: usize = 4;
 
 thread_local! {
     static APP_STATE: RefCell<Option<AppState>> = const { RefCell::new(None) };
+    static APP_HWND: Cell<HWND> = const { Cell::new(null_mut()) };
 }
 
 struct AppState {
@@ -85,20 +90,27 @@ struct AppState {
     animation_timer_active: bool,
     burst_remaining: u8,
     hooks: Vec<HWINEVENTHOOK>,
+    location_hooks: LocationHooks,
+    /// An event was judged irrelevant since the last scan.
+    unverified: bool,
     power_notify: HPOWERNOTIFY,
-    watcher_stop: Option<Arc<AtomicBool>>,
+    watcher_stop: Option<Arc<StopSignal>>,
     restored: bool,
 }
 
 impl AppState {
     fn apply_process_priority(&self) {
-        let class = match self.config.general.priority {
-            ProcessPriority::Normal => NORMAL_PRIORITY_CLASS,
-            ProcessPriority::BelowNormal => BELOW_NORMAL_PRIORITY_CLASS,
-            ProcessPriority::Idle => IDLE_PRIORITY_CLASS,
+        // At plain below-normal the taskbar stops reacting for as long as other programs keep
+        // every core busy. Lifting only this thread puts it level with an ordinary program's
+        // (base priority 8), never above one, for the fraction of a millisecond it needs.
+        let (class, thread) = match self.config.general.priority {
+            ProcessPriority::Normal => (NORMAL_PRIORITY_CLASS, THREAD_PRIORITY_NORMAL),
+            ProcessPriority::BelowNormal => (BELOW_NORMAL_PRIORITY_CLASS, THREAD_PRIORITY_HIGHEST),
+            ProcessPriority::Idle => (IDLE_PRIORITY_CLASS, THREAD_PRIORITY_NORMAL),
         };
         unsafe {
             SetPriorityClass(GetCurrentProcess(), class);
+            SetThreadPriority(GetCurrentThread(), thread);
         }
     }
 
@@ -122,15 +134,108 @@ impl AppState {
         }
     }
 
+    /// With the keepalive off or slow, events are what repairs a taskbar Explorer has reset,
+    /// so keep listening to and acting on all of them.
+    fn has_safety_net(&self) -> bool {
+        (1..=1000).contains(&self.config.general.keepalive_ms)
+    }
+
+    /// Scan everything if an event was skipped, or a muted window changed, since the last scan.
+    /// Some changes raise no event of their own, such as a window's opacity or style.
+    fn verify_skipped_events(&mut self) -> bool {
+        let muted_change = self
+            .location_hooks
+            .muted_windows()
+            .any(|h| self.detector.window_changed(&self.config, h));
+        if !self.unverified && !muted_change {
+            return false;
+        }
+        self.location_hooks.resync();
+        self.evaluate_and_apply();
+        true
+    }
+
+    fn setup_location_hooks(&mut self) {
+        let desktop_wide = !self.has_safety_net();
+        self.location_hooks.configure(desktop_wide);
+    }
+
+    /// Only the maximized flag of a window matters: no rules, no fullscreen tracking.
+    fn only_maximized_matters(&self) -> bool {
+        self.config.rules.is_empty() && !self.config.fullscreen.enabled
+    }
+
+    fn on_window_event(&mut self, event: u32, hwnd: HWND, event_thread: u32) {
+        match event {
+            EVENT_OBJECT_DESTROY => {
+                self.detector.forget(hwnd);
+                self.location_hooks.forget(hwnd);
+            }
+            EVENT_SYSTEM_MOVESIZESTART => {
+                self.location_hooks.begin_move(hwnd);
+                self.location_hooks
+                    .mute_if_irrelevant(hwnd, self.only_maximized_matters());
+                return;
+            }
+            EVENT_SYSTEM_MOVESIZEEND => self.location_hooks.end_move(),
+            EVENT_SYSTEM_FOREGROUND => {
+                // Also recovers if a drag ended without telling us.
+                self.location_hooks.end_move();
+                self.location_hooks.track(hwnd, Some(event_thread));
+            }
+            EVENT_OBJECT_SHOW => self.location_hooks.track(hwnd, Some(event_thread)),
+            EVENT_OBJECT_LOCATIONCHANGE if self.location_hooks.is_unknown(hwnd) => {
+                self.location_hooks.track(hwnd, Some(event_thread));
+                // Switching hooks discards events already queued for the old one.
+                self.unverified = true;
+            }
+            EVENT_OBJECT_UNCLOAKED | EVENT_SYSTEM_MINIMIZEEND => {
+                self.location_hooks.track(hwnd, None);
+            }
+            _ => {}
+        }
+
+        // Hooks are updated above before any window is read, so nothing slips in between.
+        if self.event_matters(event, hwnd) {
+            self.schedule_eval();
+        } else {
+            self.unverified = true;
+        }
+        if event == EVENT_OBJECT_LOCATIONCHANGE {
+            self.location_hooks
+                .mute_if_irrelevant(hwnd, self.only_maximized_matters());
+        }
+    }
+
+    fn event_matters(&self, event: u32, hwnd: HWND) -> bool {
+        let quiet_kind = match event {
+            EVENT_OBJECT_LOCATIONCHANGE => true,
+            EVENT_OBJECT_SHOW
+            | EVENT_OBJECT_HIDE
+            | EVENT_OBJECT_DESTROY
+            | EVENT_OBJECT_CLOAKED
+            | EVENT_OBJECT_UNCLOAKED => self.has_safety_net(),
+            _ => false,
+        };
+        if !quiet_kind || self.taskbars.is_empty() || self.taskbars.iter().any(|tb| tb.hwnd == hwnd)
+        {
+            return true;
+        }
+        let cloak_changed = event == EVENT_OBJECT_CLOAKED || event == EVENT_OBJECT_UNCLOAKED;
+        self.detector
+            .event_matters(&self.config, hwnd, cloak_changed)
+    }
+
     fn sync_config_watcher(&mut self, enable: bool) {
         if enable {
             if self.watcher_stop.is_none() {
-                let stop = Arc::new(AtomicBool::new(false));
-                spawn_config_watcher(self.hwnd, self.config_path.clone(), Arc::clone(&stop));
-                self.watcher_stop = Some(stop);
+                if let Some(stop) = StopSignal::new().map(Arc::new) {
+                    spawn_config_watcher(self.hwnd, self.config_path.clone(), Arc::clone(&stop));
+                    self.watcher_stop = Some(stop);
+                }
             }
         } else if let Some(stop) = self.watcher_stop.take() {
-            stop.store(true, Ordering::Relaxed);
+            stop.raise();
         }
     }
 
@@ -160,13 +265,16 @@ impl AppState {
     }
 
     fn start_burst_guard(&mut self) {
-        self.burst_remaining = 3;
+        // One quick pass, then three spread out, in case Explorer restyles the taskbar in
+        // response to the same change.
+        self.burst_remaining = 4;
         unsafe {
-            SetTimer(self.hwnd, TIMER_BURST, 80, None);
+            SetTimer(self.hwnd, TIMER_BURST, 15, None);
         }
     }
 
     fn evaluate_and_apply(&mut self) {
+        self.unverified = false;
         if self.taskbars.is_empty()
             || self
                 .taskbars
@@ -181,6 +289,7 @@ impl AppState {
 
         let enable_transitions = self.config.transitions.enabled;
         let duration_ms = self.config.transitions.duration_ms;
+        let frame_ms = frame_interval_ms(self.config.transitions.fps);
         let accent_rgb = self.system_accent_rgb;
 
         let mut animating = false;
@@ -193,6 +302,7 @@ impl AppState {
                     app,
                     enable_transitions,
                     duration_ms,
+                    frame_ms,
                     accent_rgb,
                 ) {
                     animating = true;
@@ -206,6 +316,7 @@ impl AppState {
                     app,
                     enable_transitions,
                     duration_ms,
+                    frame_ms,
                     accent_rgb,
                 ) {
                     animating = true;
@@ -223,7 +334,7 @@ impl AppState {
 
     fn sync_animation_timer(&mut self, should_run: bool) {
         if should_run && !self.animation_timer_active {
-            let interval = (1000 / self.config.transitions.fps.max(15)).max(7);
+            let interval = frame_interval_ms(self.config.transitions.fps);
             unsafe {
                 SetTimer(self.hwnd, TIMER_ANIMATION, interval, None);
             }
@@ -245,6 +356,7 @@ impl AppState {
                 self.detector.clear_cache();
                 self.apply_process_priority();
                 self.setup_timers();
+                self.setup_location_hooks();
                 self.sync_tray_visibility(want_tray);
                 self.sync_config_watcher(want_watch);
                 if !self.config.transitions.enabled || self.config.transitions.duration_ms == 0 {
@@ -304,7 +416,7 @@ impl AppState {
         }
         self.restored = true;
         if let Some(stop) = self.watcher_stop.take() {
-            stop.store(true, Ordering::Relaxed);
+            stop.raise();
         }
 
         unsafe {
@@ -317,6 +429,7 @@ impl AppState {
                     UnhookWinEvent(hook);
                 }
             }
+            self.location_hooks.release();
             if self.power_notify != 0 {
                 UnregisterPowerSettingNotification(self.power_notify);
                 self.power_notify = 0;
@@ -331,6 +444,17 @@ impl AppState {
             }
         }
     }
+}
+
+/// Timer period for the requested frame rate.
+///
+/// Window timers fire on the first 15.625 ms system tick at or after their period, so asking
+/// for 16 ms often waits two ticks and halves the frame rate. Ask for just under a whole
+/// number of ticks instead.
+fn frame_interval_ms(fps: u32) -> u32 {
+    const TICK_MS: f32 = 15.625;
+    let ticks = (1000.0 / fps.max(1) as f32 / TICK_MS).round().max(1.0);
+    (ticks * TICK_MS) as u32
 }
 
 fn truncate_str(s: &str, max_chars: usize) -> String {
@@ -460,12 +584,6 @@ pub fn run(
             DEVICE_NOTIFY_WINDOW_HANDLE,
         );
 
-        let mut tray = if config.general.show_tray_icon {
-            Some(TrayIcon::new(hwnd))
-        } else {
-            None
-        };
-
         let hot_reload = config.general.hot_reload;
         let mut state = AppState {
             hwnd,
@@ -484,20 +602,23 @@ pub fn run(
             animation_timer_active: false,
             burst_remaining: 0,
             hooks,
+            location_hooks: LocationHooks::new(win_event_proc),
+            unverified: false,
             power_notify,
             watcher_stop: None,
             restored: false,
         };
 
-        if let Some(ref mut t) = tray {
-            t.install(&state.tooltip_text());
-        }
-        state.tray = tray;
         state.sync_config_watcher(hot_reload);
         state.apply_process_priority();
         state.setup_timers();
+        state.setup_location_hooks();
+        APP_HWND.set(hwnd);
         state.evaluate_and_apply();
         state.start_burst_guard();
+
+        // After the first styling: this waits for Explorer, which can be slow at sign-in.
+        state.sync_tray_visibility(state.config.general.show_tray_icon);
 
         APP_STATE.with(|cell| {
             *cell.borrow_mut() = Some(state);
@@ -524,10 +645,9 @@ unsafe fn install_win_event_hooks() -> Vec<HWINEVENTHOOK> {
     let flags = WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS;
     let ranges = [
         (EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND),
-        (EVENT_SYSTEM_MOVESIZEEND, EVENT_SYSTEM_MOVESIZEEND),
+        (EVENT_SYSTEM_MOVESIZESTART, EVENT_SYSTEM_MOVESIZEEND),
         (EVENT_SYSTEM_MINIMIZESTART, EVENT_SYSTEM_MINIMIZEEND),
         (EVENT_OBJECT_DESTROY, EVENT_OBJECT_HIDE),
-        (EVENT_OBJECT_LOCATIONCHANGE, EVENT_OBJECT_LOCATIONCHANGE),
         (EVENT_OBJECT_CLOAKED, EVENT_OBJECT_UNCLOAKED),
     ];
 
@@ -547,7 +667,7 @@ unsafe extern "system" fn win_event_proc(
     hwnd: HWND,
     id_object: i32,
     id_child: i32,
-    _event_thread: u32,
+    event_thread: u32,
     _event_time: u32,
 ) {
     // Strictly ignore non-window sub-object events (like caret/cursor/child controls)
@@ -569,14 +689,10 @@ unsafe extern "system" fn win_event_proc(
     APP_STATE.with(|cell| {
         if let Ok(mut guard) = cell.try_borrow_mut() {
             if let Some(ref mut st) = *guard {
-                if event == EVENT_OBJECT_DESTROY {
-                    let pid = get_window_pid(hwnd);
-                    if pid != 0 {
-                        st.detector.invalidate_pid(pid);
-                    }
-                }
-                st.schedule_eval();
+                st.on_window_event(event, hwnd, event_thread);
             }
+        } else {
+            PostMessageW(APP_HWND.get(), WM_REEVALUATE, 0, 0);
         }
     });
 }
@@ -649,6 +765,12 @@ unsafe extern "system" fn wnd_proc(
                             st.refresh_taskbars();
                             st.evaluate_and_apply();
                         }
+                        if st.detector.foreground_moved() {
+                            st.evaluate_and_apply();
+                        }
+                        if st.burst_remaining == 4 {
+                            SetTimer(hwnd, TIMER_BURST, 80, None);
+                        }
                         if st.burst_remaining <= 1 {
                             st.burst_remaining = 0;
                             KillTimer(hwnd, TIMER_BURST);
@@ -657,8 +779,10 @@ unsafe extern "system" fn wnd_proc(
                         }
                     }
                     TIMER_KEEPALIVE => {
-                        // Ultra-cheap ~3us pass: no window scan, just re-assert cached accent.
-                        if !st.animator.reassert_all(&st.taskbars, st.system_accent_rgb) {
+                        // Cheap pass when idle: no window scan, just re-assert cached accent.
+                        if st.verify_skipped_events() {
+                            // The scan re-asserted it already.
+                        } else if !st.animator.reassert_all(&st.taskbars, st.system_accent_rgb) {
                             st.refresh_taskbars();
                             st.evaluate_and_apply();
                         }
@@ -682,6 +806,13 @@ unsafe extern "system" fn wnd_proc(
             WM_POWERBROADCAST => {
                 st.schedule_eval();
                 Some(1)
+            }
+            WM_REEVALUATE => {
+                // The missed event may have been a new or destroyed window.
+                st.location_hooks.end_move();
+                st.unverified = true;
+                st.verify_skipped_events();
+                Some(0)
             }
             WM_CONFIG_FILE_CHANGED | WM_IPC_RELOAD => {
                 st.reload_config();
@@ -800,9 +931,38 @@ unsafe extern "system" fn wnd_proc(
     }
 }
 
+/// Wakes the config watcher when it should end, so it never has to poll for that.
+struct StopSignal(isize);
+
+impl StopSignal {
+    fn new() -> Option<Self> {
+        let handle = unsafe { CreateEventW(null(), 1, 0, null()) };
+        (!handle.is_null()).then_some(Self(handle as isize))
+    }
+
+    fn raise(&self) {
+        unsafe {
+            SetEvent(self.0 as _);
+        }
+    }
+
+    /// Wait up to `timeout_ms`; true once raised.
+    fn wait(&self, timeout_ms: u32) -> bool {
+        unsafe { WaitForSingleObject(self.0 as _, timeout_ms) == WAIT_OBJECT_0 }
+    }
+}
+
+impl Drop for StopSignal {
+    fn drop(&mut self) {
+        unsafe {
+            CloseHandle(self.0 as _);
+        }
+    }
+}
+
 /// Kernel-wait directory watcher (0% CPU while idle) that posts `WM_CONFIG_FILE_CHANGED`
 /// whenever `glassbar.toml` is modified and saved.
-fn spawn_config_watcher(hwnd: HWND, config_path: PathBuf, stop: Arc<AtomicBool>) {
+fn spawn_config_watcher(hwnd: HWND, config_path: PathBuf, stop: Arc<StopSignal>) {
     let hwnd_val = hwnd as isize;
     let dir = match config_path.parent() {
         Some(p) if !p.as_os_str().is_empty() => p.to_path_buf(),
@@ -827,33 +987,27 @@ fn spawn_config_watcher(hwnd: HWND, config_path: PathBuf, stop: Arc<AtomicBool>)
                     return;
                 }
 
-                while !stop.load(Ordering::Relaxed) {
-                    let wait = WaitForSingleObject(handle, 500);
-                    if stop.load(Ordering::Relaxed) {
-                        break;
-                    }
-                    if wait == WAIT_OBJECT_0 {
-                        // Brief settle & retry so atomic editor renames / flushes finish
-                        // without ever blocking the Win32 UI thread.
-                        let mut new_sig = None;
-                        for _ in 0..4 {
-                            std::thread::sleep(Duration::from_millis(50));
-                            if stop.load(Ordering::Relaxed) {
-                                break;
-                            }
-                            let sig = file_signature(&config_path);
-                            if sig.is_some() {
-                                new_sig = sig;
-                                break;
-                            }
-                        }
-                        if new_sig.is_some() && new_sig != last_sig {
-                            last_sig = new_sig;
-                            PostMessageW(hwnd_val as HWND, WM_CONFIG_FILE_CHANGED, 0, 0);
-                        }
-                        if FindNextChangeNotification(handle) == 0 {
+                let handles = [handle as _, stop.0 as _];
+                while WaitForMultipleObjects(2, handles.as_ptr(), 0, INFINITE) == WAIT_OBJECT_0 {
+                    // Brief settle & retry so atomic editor renames / flushes finish
+                    // without ever blocking the Win32 UI thread.
+                    let mut new_sig = None;
+                    for _ in 0..4 {
+                        if stop.wait(50) {
                             break;
                         }
+                        let sig = file_signature(&config_path);
+                        if sig.is_some() {
+                            new_sig = sig;
+                            break;
+                        }
+                    }
+                    if new_sig.is_some() && new_sig != last_sig {
+                        last_sig = new_sig;
+                        PostMessageW(hwnd_val as HWND, WM_CONFIG_FILE_CHANGED, 0, 0);
+                    }
+                    if FindNextChangeNotification(handle) == 0 {
+                        break;
                     }
                 }
 
@@ -884,4 +1038,17 @@ fn file_signature(path: &Path) -> Option<FileSig> {
         len: meta.len(),
         hash,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn frame_interval_lands_just_under_a_whole_number_of_ticks() {
+        assert_eq!(frame_interval_ms(144), 15);
+        assert_eq!(frame_interval_ms(60), 15);
+        assert_eq!(frame_interval_ms(30), 31);
+        assert_eq!(frame_interval_ms(15), 62);
+    }
 }

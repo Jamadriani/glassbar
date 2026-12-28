@@ -21,13 +21,13 @@
 <body id="top">
 <a class="skip" href="#main">skip to content</a>
 <header><a class="brand" href="#top"><img src="mark.svg" alt="" width="36" height="32">glassbar</a>
-<nav aria-label="Main"><a href="#setup">how to install</a><a href="#faq">faq</a><a class="github" href="https://github.com/Jamadriani/glassbar">GitHub <span aria-hidden="true">↗</span></a></nav></header>
+<nav aria-label="Main"><a href="#speed">speed</a><a href="#setup">how to install</a><a href="#faq">faq</a><a class="github" href="https://github.com/Jamadriani/glassbar">GitHub <span aria-hidden="true">↗</span></a></nav></header>
 <main id="main">
   <section class="hero">
     <h1>a <em>clearer</em> taskbar.</h1>
     <p>GlassBar keeps your desktop taskbar transparent and frosts it when you maximize a window.</p>
-    <a class="download" href="https://github.com/Jamadriani/glassbar/releases/download/v1.0.0/GlassBar-1.0.0-windows-x64.zip"><svg viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M1 4l9-1.3v8.4H1zm10.5-1.5L23 1v10.1H11.5zM1 12.6h9V21l-9-1.3zm10.5 0H23V23l-11.5-1.7z"/></svg>download for Windows 10</a>
-    <small>free &amp; open source <b>·</b> x64 <b>·</b> <a href="https://github.com/Jamadriani/glassbar/releases/tag/v1.0.0">v1.0.0</a></small>
+    <a class="download" href="https://github.com/Jamadriani/glassbar/releases/download/v1.1.0/GlassBar-1.1.0-windows-x64.zip"><svg viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M1 4l9-1.3v8.4H1zm10.5-1.5L23 1v10.1H11.5zM1 12.6h9V21l-9-1.3zm10.5 0H23V23l-11.5-1.7z"/></svg>download for Windows 10</a>
+    <small>free &amp; open source <b>·</b> x64 <b>·</b> <a href="https://github.com/Jamadriani/glassbar/releases/tag/v1.1.0">v1.1.0</a></small>
   </section>
   <fieldset class="demo">
     <legend class="sr">Choose a taskbar finish to preview</legend>
@@ -47,10 +47,52 @@
     </div>
     <div class="choose"><span>try a style <svg viewBox="0 0 45 22" aria-hidden="true"><path d="M2 5Q13 20 39 10m-10-6 11 6-7 10"/></svg></span><div class="options"><label for="clear">clear</label><label for="blur">blur</label><label for="acrylic">acrylic</label><label for="opaque">opaque</label><label for="normal">normal</label></div></div>
   </fieldset>
+  <section class="info speed" id="speed">
+    <h2>frosts <em>faster.</em></h2>
+    <div><p>maximize a window and GlassBar 1.1.0 starts changing the taskbar in about 0.8&nbsp;ms. version 1.0.0 took about 29&nbsp;ms. each square below is one maximize or restore on a real desktop.</p></div>
+    <figure class="reaction">
+      <figcaption>time from Windows reporting the change to GlassBar’s first response</figcaption>
+      <div class="plot">
+        <svg viewBox="0 0 45 13" role="img" aria-label="Sixteen tests per version. Version 1.1.0 reacted in 0.31 to 1.36 milliseconds. Version 1.0.0 took 19.57 to 41.97 milliseconds.">
+        <g class="now"><rect x="0.04" y="12.04" width=".92" height=".92"><title>1.1.0: 0.31 ms</title></rect><rect x="0.04" y="11.04" width=".92" height=".92"><title>1.1.0: 0.32 ms</title></rect><rect x="0.04" y="10.04" width=".92" height=".92"><title>1.1.0: 0.40 ms</title></rect><rect x="0.04" y="9.04" width=".92" height=".92"><title>1.1.0: 0.49 ms</title></rect><rect x="0.04" y="8.04" width=".92" height=".92"><title>1.1.0: 0.52 ms</title></rect><rect x="0.04" y="7.04" width=".92" height=".92"><title>1.1.0: 0.59 ms</title></rect><rect x="0.04" y="6.04" width=".92" height=".92"><title>1.1.0: 0.72 ms</title></rect><rect x="0.04" y="5.04" width=".92" height=".92"><title>1.1.0: 0.72 ms</title></rect><rect x="0.04" y="4.04" width=".92" height=".92"><title>1.1.0: 0.80 ms</title></rect><rect x="0.04" y="3.04" width=".92" height=".92"><title>1.1.0: 0.83 ms</title></rect><rect x="0.04" y="2.04" width=".92" height=".92"><title>1.1.0: 0.85 ms</title></rect><rect x="0.04" y="1.04" width=".92" height=".92"><title>1.1.0: 0.89 ms</title></rect><rect x="0.04" y="0.04" width=".92" height=".92"><title>1.1.0: 0.90 ms</title></rect><rect x="1.04" y="12.04" width=".92" height=".92"><title>1.1.0: 1.00 ms</title></rect><rect x="1.04" y="11.04" width=".92" height=".92"><title>1.1.0: 1.26 ms</title></rect><rect x="1.04" y="10.04" width=".92" height=".92"><title>1.1.0: 1.36 ms</title></rect></g>
+        <g class="was"><rect x="19.04" y="12.04" width=".92" height=".92"><title>1.0.0: 19.57 ms</title></rect><rect x="20.04" y="12.04" width=".92" height=".92"><title>1.0.0: 20.99 ms</title></rect><rect x="21.04" y="12.04" width=".92" height=".92"><title>1.0.0: 21.18 ms</title></rect><rect x="21.04" y="11.04" width=".92" height=".92"><title>1.0.0: 21.89 ms</title></rect><rect x="23.04" y="12.04" width=".92" height=".92"><title>1.0.0: 23.09 ms</title></rect><rect x="26.04" y="12.04" width=".92" height=".92"><title>1.0.0: 26.20 ms</title></rect><rect x="26.04" y="11.04" width=".92" height=".92"><title>1.0.0: 26.70 ms</title></rect><rect x="28.04" y="12.04" width=".92" height=".92"><title>1.0.0: 28.51 ms</title></rect><rect x="29.04" y="12.04" width=".92" height=".92"><title>1.0.0: 29.90 ms</title></rect><rect x="30.04" y="12.04" width=".92" height=".92"><title>1.0.0: 30.55 ms</title></rect><rect x="31.04" y="12.04" width=".92" height=".92"><title>1.0.0: 31.07 ms</title></rect><rect x="32.04" y="12.04" width=".92" height=".92"><title>1.0.0: 32.47 ms</title></rect><rect x="35.04" y="12.04" width=".92" height=".92"><title>1.0.0: 35.01 ms</title></rect><rect x="37.04" y="12.04" width=".92" height=".92"><title>1.0.0: 37.64 ms</title></rect><rect x="41.04" y="12.04" width=".92" height=".92"><title>1.0.0: 41.85 ms</title></rect><rect x="41.04" y="11.04" width=".92" height=".92"><title>1.0.0: 41.97 ms</title></rect></g>
+        </svg>
+        <p class="tag new"><strong>0.8 ms</strong>median, 1.1.0</p>
+        <p class="tag old"><strong>29 ms</strong>median, 1.0.0</p>
+        <p class="frame">one frame at 60 Hz, 16.7 ms</p>
+      </div>
+      <div class="axis" aria-hidden="true"><span>0</span><span>10</span><span>20</span><span>30</span><span>40 ms</span></div>
+    </figure>
+    <figure>
+      <figcaption>CPU used while you drag a window</figcaption>
+      <dl><dt>1.0.0</dt><dd><svg viewBox="0 0 100 1" preserveAspectRatio="none" aria-hidden="true"><path class="was" d="M0 0h100v1H0z"/></svg>79 million cycles</dd><dt>1.1.0</dt><dd>too little to measure</dd></dl>
+      <p>1,000 steps of a real window drag, on top of idle use.</p>
+    </figure>
+    <figure>
+      <figcaption>launch when Explorer is slow to respond</figcaption>
+      <dl><dt>1.0.0</dt><dd><svg viewBox="0 0 100 1" preserveAspectRatio="none" aria-hidden="true"><path class="was" d="M0 0h100v1H0z"/></svg>1.17 s</dd><dt>1.1.0</dt><dd><svg class="short" viewBox="0 0 100 1" preserveAspectRatio="none" aria-hidden="true"><path class="now" d="M0 0h100v1H0z"/></svg>0.17 s</dd></dl>
+      <p>Explorer took one second to accept the tray icon in this test. a normal launch takes 0.17 s in both versions.</p>
+    </figure>
+    <details><summary>all the numbers</summary>
+      <table>
+        <thead><tr><th scope="col">test</th><th scope="col">1.0.0</th><th scope="col">1.1.0</th></tr></thead>
+        <tbody>
+          <tr><th scope="row">reaction, median of 16</th><td>29.2 ms</td><td>0.76 ms</td></tr>
+          <tr><th scope="row">reaction, slowest of 16</th><td>42.0 ms</td><td>1.36 ms</td></tr>
+          <tr><th scope="row">CPU for a 1,000-step drag</th><td>79 million cycles</td><td>not measurable</td></tr>
+          <tr><th scope="row">reaction with every core busy&nbsp;*</th><td>none within 15 s</td><td>0.17 ms</td></tr>
+          <tr><th scope="row">launch, slow Explorer&nbsp;*</th><td>1,171 ms</td><td>174 ms</td></tr>
+          <tr><th scope="row">steps drawn in a 75 ms fade&nbsp;*</th><td>3</td><td>4 to 5</td></tr>
+          <tr><th scope="row">CPU for one maximize&nbsp;*</th><td>baseline</td><td>about 15% more</td></tr>
+        </tbody>
+      </table>
+      <p>measured on one quad-core Windows 10 PC with a 60 Hz display. your numbers will differ. the fade and your display add time after the first response. tests marked * ran against a stand-in taskbar on a hidden desktop. the <a href="https://github.com/Jamadriani/glassbar/tree/main/bench">benchmark</a> is in the repository.</p>
+    </details>
+  </section>
   <section class="info" id="setup">
     <h2>up and <em>running.</em></h2>
     <div><ol>
-      <li><h3>download the zip</h3><p>get <a href="https://github.com/Jamadriani/glassbar/releases/download/v1.0.0/GlassBar-1.0.0-windows-x64.zip">GlassBar for Windows 10 x64</a>. the app is unsigned, so Windows may show an unknown publisher warning. <a href="https://github.com/Jamadriani/glassbar/blob/main/SECURITY.md#verify-a-download">check your download</a> before opening it.</p></li>
+      <li><h3>download the zip</h3><p>get <a href="https://github.com/Jamadriani/glassbar/releases/download/v1.1.0/GlassBar-1.1.0-windows-x64.zip">GlassBar for Windows 10 x64</a>. the app is unsigned, so Windows may show an unknown publisher warning. <a href="https://github.com/Jamadriani/glassbar/blob/main/SECURITY.md#verify-a-download">check your download</a> before opening it.</p></li>
       <li><h3>extract and open</h3><p>right-click the zip, choose <strong>Extract All</strong> and pick a folder you control. open <strong>glassbar.exe</strong> from that folder. your taskbar should turn clear.</p></li>
       <li><h3>pick your style</h3><p>right-click <img src="mark.svg" alt="GlassBar" width="20" height="18"> in the system tray near the clock. check the hidden icons arrow if you don’t see it. choose <strong>Dynamic</strong> to switch automatically.</p></li>
     </ol></div>

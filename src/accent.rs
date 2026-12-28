@@ -382,8 +382,25 @@ struct TransitionSlot {
     from: ResolvedAppearance,
     target: ResolvedAppearance,
     started_at: Instant,
+    /// Head start given to the transition by its immediately drawn first frame.
+    lead_ms: u32,
     duration_ms: u32,
     animating: bool,
+}
+
+impl TransitionSlot {
+    /// Move `current` to where the transition should be at `now`.
+    fn step(&mut self, now: Instant) {
+        let elapsed_ms =
+            now.duration_since(self.started_at).as_secs_f32() * 1000.0 + self.lead_ms as f32;
+        let raw_t = if self.duration_ms == 0 {
+            1.0
+        } else {
+            (elapsed_ms / self.duration_ms as f32).clamp(0.0, 1.0)
+        };
+        self.current = compute_transition_step(self.from, self.target, raw_t);
+        self.animating = raw_t < 1.0;
+    }
 }
 
 /// Manages current + smoothly transitioning appearance per taskbar HWND.
@@ -409,6 +426,7 @@ impl TaskbarAnimator {
         target: ResolvedAppearance,
         enable_transitions: bool,
         duration_ms: u32,
+        frame_ms: u32,
         system_accent_rgb: Rgba,
     ) -> bool {
         if hwnd.is_null() {
@@ -428,6 +446,7 @@ impl TaskbarAnimator {
                         from: effective_target,
                         target: effective_target,
                         started_at: now,
+                        lead_ms: 0,
                         duration_ms: 0,
                         animating: false,
                     },
@@ -458,11 +477,15 @@ impl TaskbarAnimator {
                     && effective_target.mode != TaskbarMode::Normal;
 
                 if can_animate {
+                    // The frame already on screen counts as frame zero, so draw the first
+                    // changed frame now instead of waiting a whole timer tick for it.
                     slot.from = slot.current;
                     slot.target = effective_target;
                     slot.started_at = now;
+                    slot.lead_ms = frame_ms;
                     slot.duration_ms = duration_ms;
-                    slot.animating = true;
+                    slot.step(now);
+                    apply_accent(hwnd, slot.current, system_accent_rgb);
                 } else {
                     slot.current = effective_target;
                     slot.from = effective_target;
@@ -513,20 +536,8 @@ impl TaskbarAnimator {
                 dead_keys.push(key);
                 continue;
             }
-            let elapsed_ms = now.duration_since(slot.started_at).as_secs_f32() * 1000.0;
-            let raw_t = if slot.duration_ms == 0 {
-                1.0
-            } else {
-                (elapsed_ms / slot.duration_ms as f32).clamp(0.0, 1.0)
-            };
-
-            slot.current = compute_transition_step(slot.from, slot.target, raw_t);
-            if raw_t >= 1.0 {
-                slot.animating = false;
-            } else {
-                any_active = true;
-            }
-
+            slot.step(now);
+            any_active |= slot.animating;
             apply_accent(hwnd, slot.current, system_accent_rgb);
         }
 
@@ -753,6 +764,29 @@ mod tests {
 
         let end = compute_transition_step(from, to, 1.0);
         assert_eq!(end, to);
+    }
+
+    #[test]
+    fn first_frame_is_visible_immediately_and_still_ends_on_target() {
+        let from = resolve_effective_appearance(preset_appearance(TaskbarMode::Clear), ACCENT);
+        let target = resolve_effective_appearance(preset_appearance(TaskbarMode::Acrylic), ACCENT);
+        let now = Instant::now();
+        let mut slot = TransitionSlot {
+            current: from,
+            from,
+            target,
+            started_at: now,
+            lead_ms: 15,
+            duration_ms: 75,
+            animating: false,
+        };
+        slot.step(now);
+        assert!(slot.animating);
+        assert_ne!(slot.current, from);
+        assert_ne!(slot.current, target);
+        slot.step(now + std::time::Duration::from_millis(60));
+        assert!(!slot.animating);
+        assert_eq!(slot.current, target);
     }
 
     #[test]
