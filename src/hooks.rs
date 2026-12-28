@@ -215,3 +215,67 @@ unsafe extern "system" fn track_cb(hwnd: HWND, lparam: LPARAM) -> BOOL {
     (*(lparam as *mut LocationHooks)).track(hwnd);
     TRUE
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::test_windows::{enter_private_desktop, window};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{ShowWindow, SW_MAXIMIZE, SW_RESTORE};
+
+    unsafe extern "system" fn ignore(
+        _: HWINEVENTHOOK,
+        _: u32,
+        _: HWND,
+        _: i32,
+        _: i32,
+        _: u32,
+        _: u32,
+    ) {
+    }
+
+    #[test]
+    fn follows_threads_with_real_windows_and_lets_go_after_the_last_one() {
+        enter_private_desktop("hooks");
+        let (a, b, tool) = (window(0), window(0), window(WS_EX_TOOLWINDOW));
+        let mut hooks = LocationHooks::new(ignore);
+        hooks.configure(false);
+        hooks.track(tool);
+        hooks.track(a);
+        assert_eq!((hooks.threads.len(), hooks.windows.len()), (1, 2));
+        hooks.forget(a);
+        assert_eq!(hooks.threads.len(), 1);
+        hooks.forget(b);
+        assert!(hooks.threads.is_empty());
+        hooks.configure(true);
+        assert!(!hooks.global.is_null());
+        hooks.release();
+        assert!(hooks.global.is_null());
+    }
+
+    #[test]
+    fn only_a_restored_window_is_muted_and_only_until_the_drag_ends() {
+        enter_private_desktop("drag");
+        let hwnd = window(0);
+        let mut hooks = LocationHooks::new(ignore);
+        hooks.configure(false);
+        let audible = |h: &LocationHooks| h.threads.values().all(|t| !t.hook.is_null());
+
+        unsafe { ShowWindow(hwnd, SW_MAXIMIZE) };
+        hooks.begin_move(hwnd);
+        hooks.mute_if_irrelevant(hwnd, true);
+        assert!(audible(&hooks), "leaving maximized must be heard");
+        unsafe { ShowWindow(hwnd, SW_RESTORE) };
+        hooks.mute_if_irrelevant(hwnd, false);
+        assert!(audible(&hooks), "rules and fullscreen need positions");
+        hooks.mute_if_irrelevant(hwnd, true);
+        assert!(!audible(&hooks));
+        hooks.end_move();
+        assert!(audible(&hooks));
+
+        hooks.begin_move(hwnd);
+        hooks.mute_if_irrelevant(hwnd, true);
+        hooks.forget(hwnd);
+        assert!(hooks.threads.is_empty(), "destroyed mid-drag");
+        hooks.release();
+    }
+}

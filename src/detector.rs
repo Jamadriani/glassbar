@@ -926,4 +926,88 @@ color = "#00BB00"
         );
         assert_eq!(a_def.mode, TaskbarMode::Clear);
     }
+
+    #[test]
+    fn events_matter_only_when_a_full_scan_would_answer_differently() {
+        use crate::test_windows::{enter_private_desktop, window};
+        use windows_sys::Win32::UI::WindowsAndMessaging::{
+            DestroyWindow, SetWindowPos, ShowWindow, SWP_NOACTIVATE, SWP_NOZORDER, SW_HIDE,
+            SW_MAXIMIZE, SW_RESTORE, SW_SHOWNA,
+        };
+        enter_private_desktop("gate");
+        let cfg = Config::from_toml_str(DEFAULT_CONFIG_TOML).unwrap();
+        let hwnd = window(0);
+        let tool = window(WS_EX_TOOLWINDOW);
+        let mut det = StateDetector::new();
+        assert!(det.event_matters(&cfg, hwnd, false), "nothing scanned yet");
+        det.evaluate_all(&cfg, &[]);
+
+        unsafe {
+            assert!(!det.event_matters(&cfg, hwnd, false));
+            SetWindowPos(
+                hwnd,
+                null_mut(),
+                50,
+                50,
+                400,
+                300,
+                SWP_NOZORDER | SWP_NOACTIVATE,
+            );
+            assert!(
+                !det.event_matters(&cfg, hwnd, false),
+                "a move is not a change"
+            );
+            ShowWindow(tool, SW_MAXIMIZE);
+            assert!(
+                !det.event_matters(&cfg, tool, false),
+                "tool windows never count"
+            );
+
+            ShowWindow(hwnd, SW_MAXIMIZE);
+            assert!(det.event_matters(&cfg, hwnd, false));
+            det.evaluate_all(&cfg, &[]);
+            assert!(
+                !det.event_matters(&cfg, hwnd, false),
+                "already accounted for"
+            );
+            assert!(det.event_matters(&cfg, hwnd, true), "it may be cloaked now");
+
+            ShowWindow(hwnd, SW_HIDE);
+            assert!(det.event_matters(&cfg, hwnd, false));
+            det.evaluate_all(&cfg, &[]);
+            ShowWindow(hwnd, SW_SHOWNA);
+            assert!(det.event_matters(&cfg, hwnd, false));
+            det.evaluate_all(&cfg, &[]);
+            ShowWindow(hwnd, SW_RESTORE);
+            assert!(det.event_matters(&cfg, hwnd, false));
+            ShowWindow(hwnd, SW_MAXIMIZE);
+            det.evaluate_all(&cfg, &[]);
+            DestroyWindow(hwnd);
+            assert!(det.event_matters(&cfg, hwnd, false));
+            det.clear_cache();
+            assert!(det.event_matters(&cfg, tool, false), "cache was dropped");
+            DestroyWindow(tool);
+        }
+    }
+
+    #[test]
+    fn title_rules_and_recycled_windows_are_never_answered_from_cache() {
+        use crate::test_windows::{enter_private_desktop, window};
+        enter_private_desktop("titles");
+        let cfg = Config::from_toml_str(
+            "[[rules]]\ntitle_contains = \"x\"\nwhen = \"visible\"\nmode = \"blur\"\n",
+        )
+        .unwrap();
+        let hwnd = window(0);
+        let mut det = StateDetector::new();
+        det.evaluate_all(&cfg, &[]);
+        assert!(det.event_matters(&cfg, hwnd, false));
+
+        // Same handle, but the cached name belongs to a process that is gone.
+        det.process_cache
+            .insert(hwnd as isize, (u32::MAX, "gone.exe".to_string()));
+        assert_ne!(det.process_name_lower(hwnd), "gone.exe");
+        det.forget(hwnd);
+        assert!(!det.process_cache.contains_key(&(hwnd as isize)));
+    }
 }

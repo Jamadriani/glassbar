@@ -5,6 +5,8 @@ mod app;
 mod config;
 mod detector;
 mod hooks;
+#[cfg(test)]
+mod test_windows;
 mod tray;
 
 use crate::accent::{discover_taskbars, restore_taskbar_hwnd};
