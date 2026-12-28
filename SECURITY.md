@@ -8,15 +8,15 @@ The latest release is the supported version. Security fixes are distributed thro
 
 ## Verify a download
 
-Get the ZIP and [SHA256SUMS.txt](https://github.com/Jamadriani/glassbar/releases/download/v1.0.0/SHA256SUMS.txt) from the [same release](https://github.com/Jamadriani/glassbar/releases/tag/v1.0.0). In PowerShell, open the download folder and run the following command.
+Get the ZIP and [SHA256SUMS.txt](https://github.com/Jamadriani/glassbar/releases/download/v1.1.0/SHA256SUMS.txt) from the [same release](https://github.com/Jamadriani/glassbar/releases/tag/v1.1.0). In PowerShell, open the download folder and run the following command.
 
 ```powershell
-Get-FileHash .\GlassBar-1.0.0-windows-x64.zip -Algorithm SHA256
+Get-FileHash .\GlassBar-1.1.0-windows-x64.zip -Algorithm SHA256
 ```
 
 Compare the entire hash with the ZIP entry in the checksum file and the release notes. Stop if the hashes differ. You can also verify the extracted executable against the second entry.
 
-The Windows executable is **unsigned**. SmartScreen may warn about an unknown publisher. Leave your security protections enabled. A matching checksum detects changed files, but cannot prove publisher identity if the release account or both files are compromised. Version 1.0.0 was built locally on Windows 10 with the locked dependencies. It has no build attestation. You can also [build from source](https://github.com/Jamadriani/glassbar/blob/main/CONTRIBUTING.md).
+The Windows executable is **unsigned**. SmartScreen may warn about an unknown publisher. Leave your security protections enabled. A matching checksum detects changed files, but cannot prove publisher identity if the release account or both files are compromised. Version 1.1.0 was built locally on Windows 10 with the locked dependencies. It has no build attestation. You can also [build from source](https://github.com/Jamadriani/glassbar/blob/main/CONTRIBUTING.md).
 
 ## What GlassBar can access
 
