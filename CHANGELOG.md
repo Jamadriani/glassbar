@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+- React to a maximized window in under a millisecond instead of about 26 ms, also while other programs use every core.
+- Draw every frame of a transition instead of about half of them.
+- Ignore window events that cannot change the taskbar. Dragging a window costs over 100 times less CPU.
+- Style the taskbar at launch without waiting for the notification area.
+- Fix a wrong process name in app rules after Windows reused a process ID.
+
 ## 1.0.0 · 2026-12-27
 
 First public release for Windows 10 x64.

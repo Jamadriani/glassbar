@@ -8,7 +8,11 @@ use windows_sys::Win32::System::LibraryLoader::*;
 use windows_sys::Win32::System::Threading::*;
 
 #[derive(Clone, Copy, Debug)]
-pub struct Call { pub at: Instant, pub hwnd: usize, pub policy: [u32; 4] }
+pub struct Call {
+    pub at: Instant,
+    pub hwnd: usize,
+    pub policy: [u32; 4],
+}
 pub type Log = Arc<Mutex<Vec<Call>>>;
 
 #[repr(align(16))]
@@ -29,7 +33,11 @@ unsafe fn peek<T>(p: HANDLE, addr: usize) -> T {
 /// Must run on the thread that created the process with DEBUG_ONLY_THIS_PROCESS.
 pub fn pump(pi: PROCESS_INFORMATION, log: Log) {
     unsafe {
-        let addr = GetProcAddress(GetModuleHandleA(c"user32.dll".as_ptr() as _), c"SetWindowCompositionAttribute".as_ptr() as _).unwrap() as usize;
+        let addr = GetProcAddress(
+            GetModuleHandleA(c"user32.dll".as_ptr() as _),
+            c"SetWindowCompositionAttribute".as_ptr() as _,
+        )
+        .unwrap() as usize;
         let orig: u8 = *(addr as *const u8);
         let (mut armed, mut first) = (false, true);
         let mut ev: DEBUG_EVENT = zeroed();
@@ -47,7 +55,11 @@ pub fn pump(pi: PROCESS_INFORMATION, log: Log) {
                         GetThreadContext(th, &mut c.0);
                         let data: [u64; 3] = peek(pi.hProcess, c.0.Rdx as usize);
                         if data[0] as u32 == 19 {
-                            log.lock().unwrap().push(Call { at: now, hwnd: c.0.Rcx as usize, policy: peek(pi.hProcess, data[1] as usize) });
+                            log.lock().unwrap().push(Call {
+                                at: now,
+                                hwnd: c.0.Rcx as usize,
+                                policy: peek(pi.hProcess, data[1] as usize),
+                            });
                         }
                         c.0.Rip = addr as u64;
                         c.0.EFlags |= 0x100;
@@ -60,11 +72,20 @@ pub fn pump(pi: PROCESS_INFORMATION, log: Log) {
                         first = false; // loader breakpoint: user32 is mapped now
                         poke(pi.hProcess, addr, 0xCC);
                         armed = true;
-                    } else { status = DBG_EXCEPTION_NOT_HANDLED; }
+                    } else {
+                        status = DBG_EXCEPTION_NOT_HANDLED;
+                    }
                 }
-                EXIT_PROCESS_DEBUG_EVENT => { ContinueDebugEvent(ev.dwProcessId, ev.dwThreadId, status); return; }
-                CREATE_PROCESS_DEBUG_EVENT => { CloseHandle(ev.u.CreateProcessInfo.hFile); }
-                LOAD_DLL_DEBUG_EVENT => { CloseHandle(ev.u.LoadDll.hFile); }
+                EXIT_PROCESS_DEBUG_EVENT => {
+                    ContinueDebugEvent(ev.dwProcessId, ev.dwThreadId, status);
+                    return;
+                }
+                CREATE_PROCESS_DEBUG_EVENT => {
+                    CloseHandle(ev.u.CreateProcessInfo.hFile);
+                }
+                LOAD_DLL_DEBUG_EVENT => {
+                    CloseHandle(ev.u.LoadDll.hFile);
+                }
                 _ => {}
             }
             ContinueDebugEvent(ev.dwProcessId, ev.dwThreadId, status);

@@ -91,6 +91,8 @@ struct AppState {
     burst_remaining: u8,
     hooks: Vec<HWINEVENTHOOK>,
     location_hooks: LocationHooks,
+    /// An event was judged irrelevant since the last scan.
+    unverified: bool,
     power_notify: HPOWERNOTIFY,
     watcher_stop: Option<Arc<StopSignal>>,
     restored: bool,
@@ -132,10 +134,25 @@ impl AppState {
         }
     }
 
-    /// With the keepalive off, events are the only thing that repairs a taskbar Explorer has
-    /// reset, so keep listening to and acting on all of them.
+    /// With the keepalive off or slow, events are what repairs a taskbar Explorer has reset,
+    /// so keep listening to and acting on all of them.
     fn has_safety_net(&self) -> bool {
-        self.config.general.keepalive_ms > 0
+        (1..=1000).contains(&self.config.general.keepalive_ms)
+    }
+
+    /// Scan everything if an event was skipped, or a muted window changed, since the last scan.
+    /// Some changes raise no event of their own, such as a window's opacity or style.
+    fn verify_skipped_events(&mut self) -> bool {
+        let muted_change = self
+            .location_hooks
+            .muted_windows()
+            .any(|h| self.detector.event_matters(&self.config, h, false));
+        if !self.unverified && !muted_change {
+            return false;
+        }
+        self.location_hooks.resync();
+        self.evaluate_and_apply();
+        true
     }
 
     fn setup_location_hooks(&mut self) {
@@ -148,7 +165,7 @@ impl AppState {
         self.config.rules.is_empty() && !self.config.fullscreen.enabled
     }
 
-    fn on_window_event(&mut self, event: u32, hwnd: HWND) {
+    fn on_window_event(&mut self, event: u32, hwnd: HWND, event_thread: u32) {
         match event {
             EVENT_OBJECT_DESTROY => {
                 self.detector.forget(hwnd);
@@ -164,10 +181,16 @@ impl AppState {
             EVENT_SYSTEM_FOREGROUND => {
                 // Also recovers if a drag ended without telling us.
                 self.location_hooks.end_move();
-                self.location_hooks.track(hwnd);
+                self.location_hooks.track(hwnd, Some(event_thread));
             }
-            EVENT_OBJECT_SHOW | EVENT_OBJECT_UNCLOAKED | EVENT_SYSTEM_MINIMIZEEND => {
-                self.location_hooks.track(hwnd);
+            EVENT_OBJECT_SHOW => self.location_hooks.track(hwnd, Some(event_thread)),
+            EVENT_OBJECT_LOCATIONCHANGE if self.location_hooks.is_unknown(hwnd) => {
+                self.location_hooks.track(hwnd, Some(event_thread));
+                // Switching hooks discards events already queued for the old one.
+                self.unverified = true;
+            }
+            EVENT_OBJECT_UNCLOAKED | EVENT_SYSTEM_MINIMIZEEND => {
+                self.location_hooks.track(hwnd, None);
             }
             _ => {}
         }
@@ -175,6 +198,8 @@ impl AppState {
         // Hooks are updated above before any window is read, so nothing slips in between.
         if self.event_matters(event, hwnd) {
             self.schedule_eval();
+        } else {
+            self.unverified = true;
         }
         if event == EVENT_OBJECT_LOCATIONCHANGE {
             self.location_hooks
@@ -192,7 +217,8 @@ impl AppState {
             | EVENT_OBJECT_UNCLOAKED => self.has_safety_net(),
             _ => false,
         };
-        if !quiet_kind || self.taskbars.iter().any(|tb| tb.hwnd == hwnd) {
+        if !quiet_kind || self.taskbars.is_empty() || self.taskbars.iter().any(|tb| tb.hwnd == hwnd)
+        {
             return true;
         }
         let cloak_changed = event == EVENT_OBJECT_CLOAKED || event == EVENT_OBJECT_UNCLOAKED;
@@ -248,6 +274,7 @@ impl AppState {
     }
 
     fn evaluate_and_apply(&mut self) {
+        self.unverified = false;
         if self.taskbars.is_empty()
             || self
                 .taskbars
@@ -576,6 +603,7 @@ pub fn run(
             burst_remaining: 0,
             hooks,
             location_hooks: LocationHooks::new(win_event_proc),
+            unverified: false,
             power_notify,
             watcher_stop: None,
             restored: false,
@@ -639,7 +667,7 @@ unsafe extern "system" fn win_event_proc(
     hwnd: HWND,
     id_object: i32,
     id_child: i32,
-    _event_thread: u32,
+    event_thread: u32,
     _event_time: u32,
 ) {
     // Strictly ignore non-window sub-object events (like caret/cursor/child controls)
@@ -661,7 +689,7 @@ unsafe extern "system" fn win_event_proc(
     APP_STATE.with(|cell| {
         if let Ok(mut guard) = cell.try_borrow_mut() {
             if let Some(ref mut st) = *guard {
-                st.on_window_event(event, hwnd);
+                st.on_window_event(event, hwnd, event_thread);
             }
         } else {
             PostMessageW(APP_HWND.get(), WM_REEVALUATE, 0, 0);
@@ -751,8 +779,10 @@ unsafe extern "system" fn wnd_proc(
                         }
                     }
                     TIMER_KEEPALIVE => {
-                        // Ultra-cheap ~3us pass: no window scan, just re-assert cached accent.
-                        if !st.animator.reassert_all(&st.taskbars, st.system_accent_rgb) {
+                        // Cheap pass when idle: no window scan, just re-assert cached accent.
+                        if st.verify_skipped_events() {
+                            // The scan re-asserted it already.
+                        } else if !st.animator.reassert_all(&st.taskbars, st.system_accent_rgb) {
                             st.refresh_taskbars();
                             st.evaluate_and_apply();
                         }
@@ -779,9 +809,9 @@ unsafe extern "system" fn wnd_proc(
             }
             WM_REEVALUATE => {
                 // The missed event may have been a new or destroyed window.
-                st.location_hooks.release();
-                st.setup_location_hooks();
-                st.schedule_eval();
+                st.location_hooks.end_move();
+                st.unverified = true;
+                st.verify_skipped_events();
                 Some(0)
             }
             WM_CONFIG_FILE_CHANGED | WM_IPC_RELOAD => {

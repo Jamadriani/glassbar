@@ -39,6 +39,7 @@ restore_on_exit = true
 per_monitor_states = true
 
 # OS process priority: "below_normal" | "normal" | "idle"
+# "below_normal" still reacts on a busy PC. "idle" waits until nothing else needs the CPU.
 priority = "below_normal"
 
 [transitions]
