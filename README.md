@@ -2,7 +2,7 @@
 
 [![GlassBar for Windows 10, illustrated with a clear taskbar over the ocean](https://glassbar.jamadri.fyi/preview.png)](https://glassbar.jamadri.fyi/)
 
-[**Download GlassBar 1.0.0 for Windows 10 x64**](https://github.com/Jamadriani/glassbar/releases/download/v1.0.0/GlassBar-1.0.0-windows-x64.zip) · [Try the five styles](https://glassbar.jamadri.fyi/) · [Verify your download](https://github.com/Jamadriani/glassbar/blob/main/SECURITY.md#verify-a-download)
+[**Download GlassBar 1.1.0 for Windows 10 x64**](https://github.com/Jamadriani/glassbar/releases/download/v1.1.0/GlassBar-1.1.0-windows-x64.zip) · [Try the five styles](https://glassbar.jamadri.fyi/) · [Verify your download](https://github.com/Jamadriani/glassbar/blob/main/SECURITY.md#verify-a-download)
 
 GlassBar lets your wallpaper show through the Windows 10 taskbar. Maximize a window and the bar switches to dark acrylic on that display. Restore the window and the wallpaper comes back. It runs in the notification area without an installer, admin access, an account or an internet connection.
 
@@ -26,6 +26,12 @@ This release targets the classic Explorer taskbar on Windows 10 x64 (Intel or AM
 | Pause (Native Windows) | Let Windows draw the taskbar. |
 
 Tray overrides last for the running session. Select **Dynamic (Config)** to resume automatic changes. By default, Start and Search use acrylic, and Task View uses blur.
+
+## Speed
+
+[![Chart of 16 tests per version. Version 1.1.0 responds in a median of 0.8 ms and version 1.0.0 in 29 ms](https://glassbar.jamadri.fyi/speed.png)](https://glassbar.jamadri.fyi/#speed)
+
+Each square is one maximize or restore on one Windows 10 PC. The time runs from Windows reporting the change to GlassBar's first response. The fade and your display come after that. See [all the numbers](https://glassbar.jamadri.fyi/#speed) or run the [benchmark](https://github.com/Jamadriani/glassbar/tree/main/bench) yourself.
 
 ## Customize
 
