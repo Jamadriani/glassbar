@@ -6,6 +6,7 @@
 //! breaks on SetWindowCompositionAttribute.
 mod desk;
 mod fuzz;
+mod live;
 mod probe;
 mod scenario;
 mod survey;
@@ -29,6 +30,7 @@ fn main() {
             a.get(4).map_or("250", |s| s.as_str()),
         ),
         Some("one") => probe::one_window(),
+        Some("live") => live::run(&a[1], &a[2]),
         Some("probe") => probe::run(&a[1], &a[2..]),
         Some("idle") => scenario::idle(&a[1..]),
         Some("startup") => scenario::startup(&a[1..]),

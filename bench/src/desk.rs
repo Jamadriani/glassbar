@@ -209,7 +209,7 @@ pub fn qpc() -> i64 {
 }
 
 /// Runs in-context, synchronously, at the exact moment Windows generates the event.
-unsafe extern "system" fn stamp(
+pub unsafe extern "system" fn stamp(
     _: windows_sys::Win32::UI::Accessibility::HWINEVENTHOOK,
     _: u32,
     h: HWND,
