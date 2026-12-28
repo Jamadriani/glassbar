@@ -4,7 +4,7 @@
 
 - React to a maximized window in under a millisecond instead of about 26 ms, also while other programs use every core.
 - Draw every frame of a transition instead of about half of them.
-- Ignore window events that cannot change the taskbar. Dragging a window costs over 100 times less CPU.
+- Ignore window events that cannot change the taskbar. Dragging a window costs far less CPU.
 - Style the taskbar at launch without waiting for the notification area.
 - Fix a wrong process name in app rules after Windows reused a process ID.
 

@@ -108,6 +108,11 @@ pub fn cpu(exe: &str, visible: usize, hidden: usize) {
             paced(1000, 500, |i| mv(win, i));
             NotifyWinEvent(EVENT_SYSTEM_MOVESIZEEND, win, OBJID_WINDOW, 0);
         });
+        if std::env::var("DRAG_ONLY").is_ok() {
+            quit(app, &pi);
+            cleanup(&copy);
+            return;
+        }
         run("app moves its own window, 1000 @500Hz", 1000, &|| {
             paced(1000, 500, |i| mv(win, i))
         });
@@ -278,6 +283,9 @@ pub fn latency(exe: &str, visible: usize, hidden: usize, reps: usize, busy: usiz
         }
         if t0.elapsed().as_secs() >= 15 {
             println!("{exe} busy_threads={busy}\n  NO REACTION within 15 s (toggle {i})");
+            unsafe {
+                TerminateProcess(host.pi.hProcess, 0);
+            }
             std::process::exit(1);
         }
         if t0.elapsed().as_millis() > 760 {

@@ -146,7 +146,7 @@ impl AppState {
         let muted_change = self
             .location_hooks
             .muted_windows()
-            .any(|h| self.detector.event_matters(&self.config, h, false));
+            .any(|h| self.detector.window_changed(&self.config, h));
         if !self.unverified && !muted_change {
             return false;
         }

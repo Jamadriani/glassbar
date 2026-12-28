@@ -55,7 +55,7 @@ pub fn run() {
             q,
             windows_sys::Win32::Foundation::GetLastError()
         );
-        let mut t = |l: &str, gap: u64, f: &mut dyn FnMut()| {
+        let t = |l: &str, gap: u64, f: &mut dyn FnMut()| {
             let (mut ns, mut cy) = (vec![], vec![]);
             for _ in 0..60 {
                 std::thread::sleep(std::time::Duration::from_millis(gap));

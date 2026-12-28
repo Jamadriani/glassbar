@@ -147,13 +147,26 @@ impl StateDetector {
         if !self.primed || self.title_sensitive {
             return true;
         }
-        let was = self.seen.iter().find(|(h, _)| *h == hwnd).map(|(_, f)| *f);
-        let now = if needs_window_scan(cfg) {
-            WindowFacts::read(hwnd, cfg)
-        } else {
-            None
-        };
+        let (was, now) = self.facts_then_and_now(cfg, hwnd);
         was != now || (cloak_changed && now.is_some()) || self.foreground_moved()
+    }
+
+    /// True when this window alone is no longer what the last scan saw.
+    pub fn window_changed(&self, cfg: &Config, hwnd: HWND) -> bool {
+        let (was, now) = self.facts_then_and_now(cfg, hwnd);
+        was != now
+    }
+
+    fn facts_then_and_now(
+        &self,
+        cfg: &Config,
+        hwnd: HWND,
+    ) -> (Option<WindowFacts>, Option<WindowFacts>) {
+        let was = self.seen.iter().find(|(h, _)| *h == hwnd).map(|(_, f)| *f);
+        let now = needs_window_scan(cfg)
+            .then(|| WindowFacts::read(hwnd, cfg))
+            .flatten();
+        (was, now)
     }
 
     /// True when the foreground window is not the one last evaluated.
