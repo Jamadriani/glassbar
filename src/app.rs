@@ -14,7 +14,6 @@ use crate::tray::{
 use std::cell::{Cell, RefCell};
 use std::path::{Path, PathBuf};
 use std::ptr::{null, null_mut};
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
 use windows_sys::core::GUID;
@@ -36,8 +35,9 @@ const GUID_POWER_SAVING_STATUS: GUID = GUID {
     data4: [0xAC, 0x77, 0xFE, 0xCC, 0xED, 0x2E, 0xEE, 0xA5],
 };
 use windows_sys::Win32::System::Threading::{
-    GetCurrentProcess, OpenProcess, SetPriorityClass, WaitForSingleObject,
-    BELOW_NORMAL_PRIORITY_CLASS, IDLE_PRIORITY_CLASS, NORMAL_PRIORITY_CLASS, PROCESS_SYNCHRONIZE,
+    CreateEventW, GetCurrentProcess, OpenProcess, SetEvent, SetPriorityClass,
+    WaitForMultipleObjects, WaitForSingleObject, BELOW_NORMAL_PRIORITY_CLASS, IDLE_PRIORITY_CLASS,
+    INFINITE, NORMAL_PRIORITY_CLASS, PROCESS_SYNCHRONIZE,
 };
 use windows_sys::Win32::UI::Accessibility::{SetWinEventHook, UnhookWinEvent, HWINEVENTHOOK};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
@@ -91,7 +91,7 @@ struct AppState {
     hooks: Vec<HWINEVENTHOOK>,
     location_hooks: LocationHooks,
     power_notify: HPOWERNOTIFY,
-    watcher_stop: Option<Arc<AtomicBool>>,
+    watcher_stop: Option<Arc<StopSignal>>,
     restored: bool,
 }
 
@@ -198,12 +198,13 @@ impl AppState {
     fn sync_config_watcher(&mut self, enable: bool) {
         if enable {
             if self.watcher_stop.is_none() {
-                let stop = Arc::new(AtomicBool::new(false));
-                spawn_config_watcher(self.hwnd, self.config_path.clone(), Arc::clone(&stop));
-                self.watcher_stop = Some(stop);
+                if let Some(stop) = StopSignal::new().map(Arc::new) {
+                    spawn_config_watcher(self.hwnd, self.config_path.clone(), Arc::clone(&stop));
+                    self.watcher_stop = Some(stop);
+                }
             }
         } else if let Some(stop) = self.watcher_stop.take() {
-            stop.store(true, Ordering::Relaxed);
+            stop.raise();
         }
     }
 
@@ -383,7 +384,7 @@ impl AppState {
         }
         self.restored = true;
         if let Some(stop) = self.watcher_stop.take() {
-            stop.store(true, Ordering::Relaxed);
+            stop.raise();
         }
 
         unsafe {
@@ -902,9 +903,38 @@ unsafe extern "system" fn wnd_proc(
     }
 }
 
+/// Wakes the config watcher when it should end, so it never has to poll for that.
+struct StopSignal(isize);
+
+impl StopSignal {
+    fn new() -> Option<Self> {
+        let handle = unsafe { CreateEventW(null(), 1, 0, null()) };
+        (!handle.is_null()).then_some(Self(handle as isize))
+    }
+
+    fn raise(&self) {
+        unsafe {
+            SetEvent(self.0 as _);
+        }
+    }
+
+    /// Wait up to `timeout_ms`; true once raised.
+    fn wait(&self, timeout_ms: u32) -> bool {
+        unsafe { WaitForSingleObject(self.0 as _, timeout_ms) == WAIT_OBJECT_0 }
+    }
+}
+
+impl Drop for StopSignal {
+    fn drop(&mut self) {
+        unsafe {
+            CloseHandle(self.0 as _);
+        }
+    }
+}
+
 /// Kernel-wait directory watcher (0% CPU while idle) that posts `WM_CONFIG_FILE_CHANGED`
 /// whenever `glassbar.toml` is modified and saved.
-fn spawn_config_watcher(hwnd: HWND, config_path: PathBuf, stop: Arc<AtomicBool>) {
+fn spawn_config_watcher(hwnd: HWND, config_path: PathBuf, stop: Arc<StopSignal>) {
     let hwnd_val = hwnd as isize;
     let dir = match config_path.parent() {
         Some(p) if !p.as_os_str().is_empty() => p.to_path_buf(),
@@ -929,33 +959,27 @@ fn spawn_config_watcher(hwnd: HWND, config_path: PathBuf, stop: Arc<AtomicBool>)
                     return;
                 }
 
-                while !stop.load(Ordering::Relaxed) {
-                    let wait = WaitForSingleObject(handle, 500);
-                    if stop.load(Ordering::Relaxed) {
-                        break;
-                    }
-                    if wait == WAIT_OBJECT_0 {
-                        // Brief settle & retry so atomic editor renames / flushes finish
-                        // without ever blocking the Win32 UI thread.
-                        let mut new_sig = None;
-                        for _ in 0..4 {
-                            std::thread::sleep(Duration::from_millis(50));
-                            if stop.load(Ordering::Relaxed) {
-                                break;
-                            }
-                            let sig = file_signature(&config_path);
-                            if sig.is_some() {
-                                new_sig = sig;
-                                break;
-                            }
-                        }
-                        if new_sig.is_some() && new_sig != last_sig {
-                            last_sig = new_sig;
-                            PostMessageW(hwnd_val as HWND, WM_CONFIG_FILE_CHANGED, 0, 0);
-                        }
-                        if FindNextChangeNotification(handle) == 0 {
+                let handles = [handle as _, stop.0 as _];
+                while WaitForMultipleObjects(2, handles.as_ptr(), 0, INFINITE) == WAIT_OBJECT_0 {
+                    // Brief settle & retry so atomic editor renames / flushes finish
+                    // without ever blocking the Win32 UI thread.
+                    let mut new_sig = None;
+                    for _ in 0..4 {
+                        if stop.wait(50) {
                             break;
                         }
+                        let sig = file_signature(&config_path);
+                        if sig.is_some() {
+                            new_sig = sig;
+                            break;
+                        }
+                    }
+                    if new_sig.is_some() && new_sig != last_sig {
+                        last_sig = new_sig;
+                        PostMessageW(hwnd_val as HWND, WM_CONFIG_FILE_CHANGED, 0, 0);
+                    }
+                    if FindNextChangeNotification(handle) == 0 {
+                        break;
                     }
                 }
 

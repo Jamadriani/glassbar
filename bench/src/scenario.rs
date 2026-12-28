@@ -64,7 +64,10 @@ pub fn cpu(exe: &str, visible: usize, hidden: usize) {
             NotifyWinEvent(EVENT_SYSTEM_MOVESIZEEND, win, OBJID_WINDOW, 0);
         });
         run("app moves its own window, 1000 @500Hz", 1000, &|| paced(1000, 500, |i| mv(win, i)));
-        run("events from a windowless thread, 1000 @500Hz", 1000, &|| paced(1000, 500, |_| NotifyWinEvent(EVENT_OBJECT_LOCATIONCHANGE, app, OBJID_CURSOR, 0)));
+        let c = w("Static");
+        let tool = CreateWindowExW(WS_EX_TOOLWINDOW, c.as_ptr(), c.as_ptr(), WS_POPUP | WS_VISIBLE, 0, 0, 9, 9, std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null());
+        run("overlay/tooltip window moves, 1000 @500Hz", 1000, &|| paced(1000, 500, |i| mv(tool, i)));
+        DestroyWindow(tool);
         run("caret events, 1000 @500Hz", 1000, &|| paced(1000, 500, |_| NotifyWinEvent(EVENT_OBJECT_LOCATIONCHANGE, win, OBJID_CARET, 0)));
         run("child window moves, 1000 @500Hz", 1000, &|| paced(1000, 500, |i| mv(child, i)));
         run("popup show/hide, 200 @50Hz", 200, &|| paced(200, 50, |i| { ShowWindow(win, if i % 2 == 0 { SW_HIDE } else { SW_SHOWNOACTIVATE }); }));
@@ -151,4 +154,27 @@ pub fn latency(exe: &str, visible: usize, hidden: usize, reps: usize) {
     unsafe { PostMessageW(app, QUIT, 0, 0); }
     t.join().unwrap();
     cleanup(&copy);
+}
+
+/// Idle cost of several builds, interleaved so clock-speed drift hits them all equally.
+pub fn idle(exes: &[String]) {
+    let d = Desk::enter();
+    let _host = d.spawn_host(1, 12, 198);
+    for keep in ["250", "0"] {
+        let mut out: Vec<Vec<f64>> = vec![vec![]; exes.len()];
+        for _ in 0..5 {
+            for (i, exe) in exes.iter().enumerate() {
+                let (copy, cfg) = private_copy(exe, &CONFIG.replace("KEEP", keep));
+                let pi = d.spawn(&format!("\"{}\" --config \"{}\"", copy.display(), cfg.display()), 0);
+                let app = wait_for("GlassBar", || find(APP));
+                sleep(1500);
+                let a = cycles(pi.hProcess);
+                sleep(6000);
+                out[i].push((cycles(pi.hProcess) - a) as f64 / 6000.0);
+                quit(app, &pi);
+                cleanup(&copy);
+            }
+        }
+        for (i, exe) in exes.iter().enumerate() { let raw = format!("{:.0?}", out[i]); println!("keepalive {keep:>3}  {exe:<28} {:>8.0} kilocycles/s... raw/ms {raw}", median(&mut out[i])); }
+    }
 }

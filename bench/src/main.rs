@@ -20,6 +20,7 @@ fn main() {
         Some("swca") => swca::run(),
         Some("host") => desk::host(arg(1, 1), arg(2, 12), arg(3, 198)),
         Some("cpu") => scenario::cpu(&a[1], arg(2, 12), arg(3, 198)),
+        Some("idle") => scenario::idle(&a[1..]),
         Some("latency") => scenario::latency(&a[1], arg(2, 12), arg(3, 198), arg(4, 40)),
         _ => eprintln!("usage: glassbar-bench survey [secs] | cpu|latency <exe> [visible] [hidden] [reps]"),
     }
