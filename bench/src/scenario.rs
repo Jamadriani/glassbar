@@ -189,3 +189,41 @@ pub fn idle(exes: &[String]) {
         for (i, exe) in exes.iter().enumerate() { let raw = format!("{:.0?}", out[i]); println!("keepalive {keep:>3}  {exe:<28} {:>8.0} kilocycles/s... raw/ms {raw}", median(&mut out[i])); }
     }
 }
+
+/// Launch to first styled taskbar, a command-line call, and config save to applied.
+pub fn startup(exes: &[String]) {
+    urgent();
+    let d = Desk::enter();
+    let _host = d.spawn_host(1, 12, 198);
+    let mut out: Vec<[Vec<f64>; 3]> = exes.iter().map(|_| Default::default()).collect();
+    for _ in 0..7 {
+        for (i, exe) in exes.iter().enumerate() {
+            let tray = if std::env::var("SLOW_TRAY").is_ok() { "true" } else { "false" };
+            let text = CONFIG.replace("icon = false", &format!("icon = {tray}")).replace("PRIO", "below_normal").replace("KEEP", "250");
+            let (copy, cfg) = private_copy(exe, &text);
+            let log: trace::Log = Arc::new(Mutex::new(vec![]));
+            let (cmd, l2, name) = (format!("\"{}\" --config \"{}\"", copy.display(), cfg.display()), log.clone(), d.name.clone());
+            let t0 = Instant::now();
+            let t = std::thread::spawn(move || { urgent(); let pi = Desk { name }.spawn(&cmd, DEBUG_ONLY_THIS_PROCESS); trace::pump(pi, l2); });
+            let app = wait_for("GlassBar", || find(APP));
+            sleep(600 + std::env::var("SLOW_TRAY").ok().and_then(|s| s.parse::<u64>().ok()).unwrap_or(0) * 2);
+            let ms = |c: &trace::Call, t: Instant| (c.at - t).as_secs_f64() * 1e3;
+            out[i][0].push(ms(&log.lock().unwrap()[0], t0));
+            let before = log.lock().unwrap().last().unwrap().policy;
+            let t1 = Instant::now();
+            std::fs::write(&cfg, format!("{text}[states.default]\nmode = \"blur\"\ncolor = \"#123456\"\n")).unwrap();
+            sleep(500);
+            out[i][1].push(ms(log.lock().unwrap().iter().find(|c| c.at > t1 && c.policy != before).expect("reload"), t1));
+            let before = log.lock().unwrap().last().unwrap().policy;
+            let t2 = Instant::now();
+            let pi = d.spawn(&format!("\"{}\" --preset opaque", copy.display()), 0);
+            unsafe { WaitForSingleObject(pi.hProcess, 5000); }
+            sleep(400);
+            out[i][2].push(ms(log.lock().unwrap().iter().find(|c| c.at > t2 && c.policy != before).expect("preset"), t2));
+            unsafe { PostMessageW(app, QUIT, 0, 0); }
+            t.join().unwrap();
+            cleanup(&copy);
+        }
+    }
+    for (i, exe) in exes.iter().enumerate() { println!("{exe:<28} launch to styled {:.1} ms   config save to applied {:.1} ms   --preset to applied {:.1} ms", median(&mut out[i][0]), median(&mut out[i][1]), median(&mut out[i][2])); }
+}

@@ -557,12 +557,6 @@ pub fn run(
             DEVICE_NOTIFY_WINDOW_HANDLE,
         );
 
-        let mut tray = if config.general.show_tray_icon {
-            Some(TrayIcon::new(hwnd))
-        } else {
-            None
-        };
-
         let hot_reload = config.general.hot_reload;
         let mut state = AppState {
             hwnd,
@@ -587,10 +581,6 @@ pub fn run(
             restored: false,
         };
 
-        if let Some(ref mut t) = tray {
-            t.install(&state.tooltip_text());
-        }
-        state.tray = tray;
         state.sync_config_watcher(hot_reload);
         state.apply_process_priority();
         state.setup_timers();
@@ -598,6 +588,9 @@ pub fn run(
         APP_HWND.set(hwnd);
         state.evaluate_and_apply();
         state.start_burst_guard();
+
+        // After the first styling: this waits for Explorer, which can be slow at sign-in.
+        state.sync_tray_visibility(state.config.general.show_tray_icon);
 
         APP_STATE.with(|cell| {
             *cell.borrow_mut() = Some(state);

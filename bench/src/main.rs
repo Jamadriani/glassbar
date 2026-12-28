@@ -23,6 +23,7 @@ fn main() {
         Some("cpu") => scenario::cpu(&a[1], arg(2, 12), arg(3, 198)),
         Some("fuzz") => fuzz::run(&a[1], arg(2, 1) as u64, arg(3, 250), a.get(4).map_or("250", |s| s.as_str())),
         Some("idle") => scenario::idle(&a[1..]),
+        Some("startup") => scenario::startup(&a[1..]),
         Some("latency") => scenario::latency(&a[1], arg(2, 12), arg(3, 198), arg(4, 40), arg(5, 0)),
         _ => eprintln!("usage: glassbar-bench survey [secs] | cpu|latency <exe> [visible] [hidden] [reps]"),
     }

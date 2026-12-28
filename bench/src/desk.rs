@@ -77,7 +77,8 @@ pub fn wait_for<T>(what: &str, mut f: impl FnMut() -> Option<T>) -> T {
 
 /// Copy the exe with its single-instance mutex renamed, so it can run beside a live GlassBar.
 pub fn private_copy(exe: &str, config: &str) -> (PathBuf, PathBuf) {
-    let dir = std::env::temp_dir().join(format!("glassbar-bench-{}", std::process::id()));
+    static N: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    let dir = std::env::temp_dir().join(format!("glassbar-bench-{}-{}", std::process::id(), N.fetch_add(1, std::sync::atomic::Ordering::Relaxed)));
     std::fs::create_dir_all(&dir).unwrap();
     let mut bytes = std::fs::read(exe).expect("exe");
     let needle = b"GlassBar_SingleInstance_v1";
@@ -103,7 +104,10 @@ pub fn cleanup(exe: &Path) { let _ = std::fs::remove_dir_all(exe.parent().unwrap
 
 pub fn cycles(p: HANDLE) -> u64 { let mut c = 0; unsafe { QueryProcessCycleTime(p, &mut c) }; c }
 
-unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESULT { DefWindowProcW(h, m, wp, lp) }
+unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    // Stand in for an Explorer that is slow to accept tray icons.
+    if m == WM_COPYDATA { if let Some(ms) = std::env::var("SLOW_TRAY").ok().and_then(|s| s.parse().ok()) { std::thread::sleep(Duration::from_millis(ms)); } }
+    DefWindowProcW(h, m, wp, lp) }
 
 unsafe fn class(name: &str) {
     let n = w(name);
